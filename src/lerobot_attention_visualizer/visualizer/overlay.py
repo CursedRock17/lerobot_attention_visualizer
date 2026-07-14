@@ -10,13 +10,54 @@ import torch
 import torch.nn.functional as F
 
 
-def rollout_to_patch_heatmap(rollout: torch.Tensor) -> torch.Tensor:
+def _best_patch_grid(n: int, aspect_hw: tuple[int, int] | None) -> tuple[int, int]:
+    """Find the (h_patches, w_patches) factorization of `n` closest to `aspect_hw`.
+
+    SigLIP produces a square grid only for square input images. Siglip2's
+    native/NaFlex-style tiling preserves the input image's aspect ratio, so a
+    640x480 (4:3) camera frame produces a non-square token grid -- there's no
+    single correct side length to infer. We instead pick the integer
+    factorization of `n` whose ratio is closest to the image's H:W ratio,
+    which matches how row-major patch flattening lays tokens out for a
+    standard (non-tiled) ViT-style patch embedding.
+    """
+    side = int(math.isqrt(n))
+    if side * side == n:
+        return side, side
+
+    if aspect_hw is None:
+        raise ValueError(
+            f"Patch count {n} is not a perfect square and no aspect_hw was given "
+            "to disambiguate the grid shape."
+        )
+
+    target_ratio = aspect_hw[0] / aspect_hw[1]
+    best_hw = None
+    best_diff = float("inf")
+    for h in range(1, n + 1):
+        if n % h:
+            continue
+        w = n // h
+        diff = abs((h / w) - target_ratio)
+        if diff < best_diff:
+            best_diff = diff
+            best_hw = (h, w)
+    return best_hw
+
+
+def rollout_to_patch_heatmap(
+    rollout: torch.Tensor, *, aspect_hw: tuple[int, int] | None = None
+) -> torch.Tensor:
     """Reduce a (seq, seq) rollout into a (patch_grid_h, patch_grid_w) heatmap.
 
     SigLIP / Idefics3 vision tokens are a flat sequence of patches with no CLS
     token. We therefore summarize per-patch importance as the total attention
     flowing OUT of each patch (row-sum over the rollout). This is the standard
     trick when the encoder has no class token to query against.
+
+    `aspect_hw` is the (H, W) of the source camera image, used to resolve the
+    patch grid shape when the patch count isn't a perfect square (see
+    `_best_patch_grid`). Pass it whenever the source images aren't square.
     """
     if rollout.ndim == 3:
         # Strip batch dim — we only ever pass batch size 1 through the policy.
@@ -25,14 +66,8 @@ def rollout_to_patch_heatmap(rollout: torch.Tensor) -> torch.Tensor:
     # Column-mean = average attention received by each patch across all queries.
     importance = rollout.mean(dim=0)  # (seq,)
     n = importance.numel()
-    # SigLIP produces a square patch grid; infer the side length.
-    side = int(math.isqrt(n))
-    if side * side != n:
-        raise ValueError(
-            f"Patch count {n} is not a perfect square — vision encoder produced a "
-            "non-square token grid. Pass patch_grid_hw explicitly if you hit this."
-        )
-    return importance.view(side, side)
+    h_patches, w_patches = _best_patch_grid(n, aspect_hw)
+    return importance.view(h_patches, w_patches)
 
 
 def patch_heatmap_to_image(

@@ -140,7 +140,7 @@ class Pi0Attention:
             image = obs.get(cam_key)
             if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
                 continue
-            patch_heat = rollout_to_patch_heatmap(rollout)
+            patch_heat = rollout_to_patch_heatmap(rollout, aspect_hw=image.shape[:2])
             heat = patch_heatmap_to_image(patch_heat, target_hw=image.shape[:2], clip_percentile=clip_percentile)
             log_attention_overlay(f"{prefix}/{cam_key}", image, heat)
 
