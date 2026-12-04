@@ -122,11 +122,25 @@ class Pi0Attention:
             if k.startswith(prefix)
         ]
 
-    def log_overlay(self, obs: dict, *, prefix: str = "attention", clip_percentile: float = 95.0) -> None:
+    def log_overlay(
+        self,
+        obs: dict,
+        *,
+        prefix: str = "attention",
+        clip_percentile: float = 95.0,
+        suppress_outliers: bool = False,
+        gamma: float = 1.0,
+        colormap: str = "hot",
+    ) -> None:
         """Compute rollouts from pending snapshots, then stream image / heatmap / overlay per camera.
 
         Rollout compute happens here — after merge() — so it doesn't inflate
         real_latency. No-op if no forward happened since the last call.
+
+        `suppress_outliers` winsorizes SigLIP attention-sink spikes and `gamma`
+        sets the display contrast (>1 = punchier, background suppressed) — see
+        `patch_heatmap_to_image`. `colormap` picks the heatmap palette ("hot",
+        "blue-green", "viridis").
         """
         rollouts = self._capture.drain_rollouts(last_layer_only=self._last_layer_only)
         if not rollouts:
@@ -140,9 +154,21 @@ class Pi0Attention:
             image = obs.get(cam_key)
             if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
                 continue
+<<<<<<< HEAD
             patch_heat = rollout_to_patch_heatmap(rollout, aspect_hw=image.shape[:2])
             heat = patch_heatmap_to_image(patch_heat, target_hw=image.shape[:2], clip_percentile=clip_percentile)
             log_attention_overlay(f"{prefix}/{cam_key}", image, heat)
+=======
+            patch_heat = rollout_to_patch_heatmap(rollout)
+            heat = patch_heatmap_to_image(
+                patch_heat,
+                target_hw=image.shape[:2],
+                clip_percentile=clip_percentile,
+                suppress_outliers=suppress_outliers,
+                gamma=gamma,
+            )
+            log_attention_overlay(f"{prefix}/{cam_key}", image, heat, colormap=colormap)
+>>>>>>> 627abadcd86170571a3aa6f73d899ea148dd5a14
 
 
 # Aliases — the structure is identical for all three π-family policies.
