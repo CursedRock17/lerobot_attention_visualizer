@@ -1,11 +1,8 @@
-from .act import ACTAttention, ACTBackboneCapture
-from .groot import GR00TAttention
-from .smolvla import SmolVLAAttention, VisionAttentionCapture
+from .smolvlm import SmolVLAAttention, VisionAttentionCapture
+from .smolvlm_new import SmolVLMAttention
 
 __all__ = [
-    "ACTAttention",
-    "ACTBackboneCapture",
-    "GR00TAttention",
     "SmolVLAAttention",
+    "SmolVLMAttention",
     "VisionAttentionCapture",
 ]

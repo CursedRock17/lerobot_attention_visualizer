@@ -52,3 +52,5 @@ packages = ["src/lerobot_attention_visualizer"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+markers = ["slow: downloads SmolVLM weights and runs the model"]
+addopts = "-m 'not slow'"

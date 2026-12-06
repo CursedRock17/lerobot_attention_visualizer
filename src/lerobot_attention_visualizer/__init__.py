@@ -1,9 +1,7 @@
 from importlib.metadata import PackageNotFoundError, version
 
-from .policies.act import ACTAttention, ACTBackboneCapture
-from .policies.groot import GR00TAttention
-from .policies.pi0 import Pi05Attention, Pi0Attention, Pi0FastAttention
-from .policies.smolvla import SmolVLAAttention, VisionAttentionCapture
+from .policies.smolvlm import SmolVLAAttention, VisionAttentionCapture
+from .policies.smolvlm_new import SmolVLMAttention
 from .visualizer.overlay import (
     log_attention_overlay,
     patch_heatmap_to_image,
@@ -17,13 +15,8 @@ except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
 __all__ = [
-    "ACTAttention",
-    "ACTBackboneCapture",
-    "GR00TAttention",
-    "Pi05Attention",
-    "Pi0Attention",
-    "Pi0FastAttention",
     "SmolVLAAttention",
+    "SmolVLMAttention",
     "VisionAttentionCapture",
     "__version__",
     "log_attention_overlay",
