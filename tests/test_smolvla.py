@@ -30,7 +30,7 @@ import torch
 import torch.nn as nn
 
 from lerobot_attention_visualizer import SmolVLAAttention
-from lerobot_attention_visualizer.policies.smolvla import VisionAttentionCapture
+from lerobot_attention_visualizer.policies.smolvlm import VisionAttentionCapture
 from lerobot_attention_visualizer.visualizer.overlay import rollout_to_patch_heatmap
 
 
