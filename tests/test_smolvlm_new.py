@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import numpy as np
+import pytest
 import torch
 
-from lerobot_attention_visualizer.policies.smolvlm_new import prompt_image_heatmap
+import lerobot_attention_visualizer.policies.smolvlm_new as mod
+from lerobot_attention_visualizer.policies.smolvlm_new import (
+    SmolVLMAttention,
+    prompt_image_heatmap,
+)
 
 # Synthetic layout: 64 image tokens at 4..67, 5 prompt tokens at 70..74.
 T = 80
@@ -58,3 +64,99 @@ def test_rollout_identity_layers():
     a = torch.eye(T).expand(3, 2, T, T)
     got = prompt_image_heatmap(a, ROWS, COLS, rollout=True)
     assert torch.allclose(got, torch.zeros(8, 8))
+
+
+# ---------------------------------------------------------------------------
+# SmolVLMAttention: fast tests (no model download)
+# ---------------------------------------------------------------------------
+
+
+def _fake_viz() -> SmolVLMAttention:
+    # Skip __init__ (no weights); fill in what run() would have stored.
+    v = SmolVLMAttention.__new__(SmolVLMAttention)
+    v.attn = _attn()
+    v.image_cols = COLS
+    v.prompt_rows = ROWS
+    v.input_ids = torch.zeros(T, dtype=torch.long)
+    return v
+
+
+def test_heatmap_before_run_raises():
+    v = SmolVLMAttention.__new__(SmolVLMAttention)
+    with pytest.raises(RuntimeError, match=r"call run\(\) first"):
+        v.heatmap()
+
+
+def test_log_overlay_before_run_raises():
+    v = SmolVLMAttention.__new__(SmolVLMAttention)
+    with pytest.raises(RuntimeError, match=r"call run\(\) first"):
+        v.log_overlay(np.zeros((8, 8, 3), np.uint8))
+
+
+def test_heatmap_delegates_to_pure_function():
+    v = _fake_viz()
+    expect = prompt_image_heatmap(v.attn, ROWS, COLS, layer=0, token=1)
+    assert torch.allclose(v.heatmap(layer=0, token=1), expect)
+
+
+def test_log_overlay_non_square(monkeypatch):
+    seen = {}
+
+    def fake_log(path, image, heat):
+        seen.update(path=path, shape=heat.shape)
+
+    monkeypatch.setattr(mod, "log_attention_overlay", fake_log)
+    _fake_viz().log_overlay(np.zeros((480, 640, 3), np.uint8))
+    assert seen["shape"] == (480, 640) and seen["path"] == "attention"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        np.zeros((8, 8), np.uint8),
+        np.zeros((8, 8, 4), np.uint8),
+        np.zeros((8, 8, 3), np.float32),
+    ],
+)
+def test_run_rejects_bad_image(bad):
+    v = SmolVLMAttention.__new__(SmolVLMAttention)
+    with pytest.raises(ValueError, match="HWC uint8 RGB"):
+        v.run(bad, "what is this?")
+
+
+# ---------------------------------------------------------------------------
+# SmolVLMAttention: slow tests (downloads ~1 GB, runs the real model)
+# ---------------------------------------------------------------------------
+
+PROMPT = "Where is the red square?"
+
+
+@pytest.fixture(scope="module")
+def viz():
+    return SmolVLMAttention()
+
+
+@pytest.fixture(scope="module")
+def img():
+    # White 480x640 canvas with a red 120x160 square in the top-left corner.
+    a = np.full((480, 640, 3), 255, np.uint8)
+    a[:120, :160] = (255, 0, 0)
+    return a
+
+
+@pytest.mark.slow
+def test_real_model_structure(viz, img):
+    viz.run(img, PROMPT)
+    assert viz.attn.shape[0] == 32 and viz.attn.shape[1] == 15
+    assert viz.image_cols.numel() == 64
+    # bf16-safe tolerance; fp32 on CPU is far tighter.
+    assert torch.allclose(viz.attn.sum(-1), torch.ones(()), atol=1e-2)
+    assert "".join(viz.tokens()).strip() == PROMPT
+    h = viz.heatmap()
+    assert h.shape == (8, 8) and torch.isfinite(h).all()
+
+
+@pytest.mark.slow
+def test_empty_prompt_raises(viz, img):
+    with pytest.raises(ValueError, match="prompt has no tokens"):
+        viz.run(img, "   ")
