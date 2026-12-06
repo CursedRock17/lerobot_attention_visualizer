@@ -54,10 +54,17 @@ def main() -> None:
     for i in range(len(viz.tokens())):
         viz.log_overlay(image, prefix=f"attention/token_{i}", token=i)
 
-    # Report the hottest 8x8 cell as a quick text sanity check.
-    heat = viz.heatmap()
-    row, col = divmod(int(heat.argmax()), 8)
-    print(f"Hottest cell (row, col) on the 8x8 grid: ({row}, {col})")
+    # Per layer: hottest cell and how much prompt attention reaches the image.
+    # Cell (7, 7) is the last image token, a frequent attention sink, and
+    # layer 0 dominates the all-layer mean; mid layers localize best.
+    for layer in range(viz.attn.shape[0]):
+        heat = viz.heatmap(layer=layer)
+        row, col = divmod(int(heat.argmax()), 8)
+        share = float(heat.sum())
+        print(f"  layer {layer:2d}: hottest ({row}, {col}), image share {share:.3f}")
+
+    # Rollout drains into the <|im_start|> sink; show how little mass is left.
+    print(f"Rollout image share: {float(viz.heatmap(rollout=True).sum()):.1e}")
 
 
 if __name__ == "__main__":

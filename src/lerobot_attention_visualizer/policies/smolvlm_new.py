@@ -24,6 +24,11 @@ def prompt_image_heatmap(
 
     rows: prompt-token positions (queries). cols: the 64 image-token positions
     (keys). Returns float32 (8, 8), row-major like the pixel-shuffled grid.
+
+    The values are raw attention shares, so heat.sum() is the fraction of
+    prompt attention that lands on the image. Check it before trusting a
+    normalized overlay. With rollout=True on SmolVLM almost all mass drains
+    into the <|im_start|> sink (image share ~1e-7), and `layer` is ignored.
     """
     # Average heads first; every option below works on (L, T, T).
     a = attn.float().mean(dim=1)
@@ -83,6 +88,9 @@ class SmolVLMAttention:
 
     def run(self, image: np.ndarray, prompt: str) -> None:
         """One forward pass; stores attention, image cols and prompt rows."""
+        # Forget the previous run so a failure here can't leave a stale map.
+        self.attn = None
+
         # Reject anything that is not an HWC uint8 RGB array up front.
         if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
             raise ValueError(

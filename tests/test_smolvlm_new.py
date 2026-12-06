@@ -124,6 +124,15 @@ def test_run_rejects_bad_image(bad):
         v.run(bad, "what is this?")
 
 
+def test_failed_run_clears_previous_state():
+    # A run() that raises must not leave the last image's attention readable.
+    v = _fake_viz()
+    with pytest.raises(ValueError):
+        v.run(np.zeros((8, 8), np.uint8), "what is this?")
+    with pytest.raises(RuntimeError, match=r"call run\(\) first"):
+        v.heatmap()
+
+
 # ---------------------------------------------------------------------------
 # SmolVLMAttention: slow tests (downloads ~1 GB, runs the real model)
 # ---------------------------------------------------------------------------
