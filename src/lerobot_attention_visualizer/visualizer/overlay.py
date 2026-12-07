@@ -54,7 +54,9 @@ def patch_heatmap_to_image(
     h = F.interpolate(h, size=target_hw, mode="bilinear", align_corners=False)[0, 0]
     # Percentile-clip then normalize so positional artifacts don't dominate.
     lo = h.min()
-    hi = torch.quantile(h.reshape(-1), clip_percentile / 100.0)
+    # np.quantile, not torch.quantile: torch caps input at 2**24 elements and
+    # full-resolution phone photos (e.g. 5712x4284 = 24.5M px) exceed that.
+    hi = float(np.quantile(h.cpu().numpy(), clip_percentile / 100.0))
     h = (h - lo) / (hi - lo + 1e-8)
     h = h.clamp(0.0, 1.0)
     return h.cpu().numpy()
