@@ -164,14 +164,7 @@ def v0_token_audit(viz: SmolVLMAttention, examples: list[tuple[str, np.ndarray, 
 # V1 position sweep (also reused by V4)
 # ---------------------------------------------------------------------------
 def v1_trials_spec() -> list[dict]:
-    rng = np.random.default_rng(SEEDS["v1_jitter"])
-    spec = []
-    for rep in range(REPEATS):
-        for k in range(64):
-            r, c = divmod(k, 8)
-            jit = tuple(int(x) for x in rng.integers(-JITTER_PX, JITTER_PX + 1, 2))
-            spec.append({"rep": rep, "true": (r, c), "jitter": jit})
-    return spec
+    return val.v1_spec(SEEDS["v1_jitter"], JITTER_PX, REPEATS)
 
 
 def run_position_sweep(viz: SmolVLMAttention, spec: list[dict], variants: list[str], keep_maps: int = 0):
@@ -226,7 +219,7 @@ def sweep_table(res: dict, variants: list[str]) -> list[str]:
 # ---------------------------------------------------------------------------
 # V2 prompt switch
 # ---------------------------------------------------------------------------
-def v2_prompt_switch(viz: SmolVLMAttention):
+def v2_prompt_switch(viz: SmolVLMAttention, variants: list[str] = VARIANTS):
     rng = np.random.default_rng(SEEDS["v2_layout"])
     rows, kept = [], []
     objects = {"red square": "red_square", "blue circle": "blue_circle"}
@@ -247,19 +240,19 @@ def v2_prompt_switch(viz: SmolVLMAttention):
             per_prompt[phrase] = maps
             other = "blue circle" if phrase == "red square" else "red square"
             key = phrase.split()[1]  # square / circle
-            for v in VARIANTS:
+            for v in variants:
                 peak = g.peak_cell(maps[v])
                 row[f"{v}_{key}_prompt_peak"] = f"{peak[0]},{peak[1]}"
                 row[f"{v}_{key}_on_named"] = peak == cells[phrase]
                 row[f"{v}_{key}_on_named_within1"] = val.chebyshev(peak, cells[phrase]) <= 1
                 row[f"{v}_{key}_on_other"] = peak == cells[other]
-        for v in VARIANTS:
+        for v in variants:
             row[f"{v}_moved"] = row[f"{v}_square_prompt_peak"] != row[f"{v}_circle_prompt_peak"]
         rows.append(row)
         if i < 2:
             kept.append((cells, img, per_prompt))
     res = {}
-    for v in VARIANTS:
+    for v in variants:
         named = [float(r[f"{v}_{k}_on_named"]) for r in rows for k in ("square", "circle")]
         named1 = [float(r[f"{v}_{k}_on_named_within1"]) for r in rows for k in ("square", "circle")]
         other = [float(r[f"{v}_{k}_on_other"]) for r in rows for k in ("square", "circle")]
@@ -378,13 +371,62 @@ def verdict(ok: bool) -> str:
     return "**PASS**" if ok else "**FAIL**"
 
 
+def dstar_addendum(out: Path) -> None:
+    """Re-run V1 and V2 with A, D and D* (eval/maps.py "Dstar"); same seeds and criteria."""
+    variants = ["A", "D", "Dstar"]
+    seed_everything(SEEDS["global"])
+    (out / "figures").mkdir(parents=True, exist_ok=True)
+    viz = SmolVLMAttention(MODEL_ID)
+    t0 = time.perf_counter()
+    v1_rows, v1_kept = run_position_sweep(viz, v1_trials_spec(), variants)
+    write_csv(out / "v1_trials_dstar.csv", v1_rows)
+    v1 = summarize_sweep(v1_rows, variants)
+    trials = [{"true": (r["true_row"], r["true_col"]), "peak": (r["Dstar_peak_row"], r["Dstar_peak_col"])}
+              for r in v1_rows]
+    val.grid_figure(trials, "V1 D*: green = exact hits (0-3 of 3); red line = true center -> peak").save(
+        out / "figures/v1_grid_Dstar.png")
+    v2_rows, v2, _ = v2_prompt_switch(viz, variants)
+    write_csv(out / "v2_trials_dstar.csv", v2_rows)
+    elapsed = time.perf_counter() - t0
+    ok_v1 = (all(-0.5 < v1["Dstar"][k][1] and v1["Dstar"][k][2] < 0.5 for k in ("drow", "dcol"))
+             and all(v1["Dstar"]["exact"][0] > v1["Dstar"][f"sig_{k}"][0] for k in ("transpose", "vflip", "hflip")))
+    ok_v2 = v2["Dstar"]["on_named"][1] > v2["Dstar"]["on_other"][2]
+    L = ["", "## Addendum: V1 and V2 with D*", "",
+         f"Added after the dev-only selection of D* = C/sum(C) - G/sum(G) (`eval/maps.py`, "
+         f"`examples/select_dstar.py` run 20261207_014813; V1 images were part of that dev set). Same model, "
+         f"seeds `{json.dumps(SEEDS)}`, layouts and criteria as above; A and D rows recomputed alongside "
+         f"({elapsed:.0f} s).", "",
+         f"| test | criterion | verdict for D* |", "|---|---|---|",
+         f"| V1 | {CRITERIA['V1'].replace('for D,', 'for D*,')} | {verdict(ok_v1)} |",
+         f"| V2 | {CRITERIA['V2'].replace('for D,', 'for D*,')} | {verdict(ok_v2)} |", "",
+         "### V1 Position sweep (192 images)", ""]
+    L += sweep_table(v1, variants)
+    L += ["", "![V1 D* peak vs true](figures/v1_grid_Dstar.png)", "", "### V2 Prompt switch (100 images)", "",
+          "| variant | peak on named object (exact cell) | on named (within 1 cell) | peak on the OTHER object | "
+          "peak moved between prompts | both prompts correct |", "|---|---|---|---|---|---|"]
+    for v in variants:
+        r = v2[v]
+        L.append(f"| {v} | {fmt(r['on_named'])} | {fmt(r['on_named_within1'])} | {fmt(r['on_other'])} | "
+                 f"{fmt(r['moved'])} | {fmt(r['both_correct'])} |")
+    (out / "summary_addendum_dstar.md").write_text("\n".join(L) + "\n")
+    (out / "addendum_dstar.json").write_text(json.dumps(
+        {"V1": v1, "V2": v2, "verdicts": {"V1": ok_v1, "V2": ok_v2}, "seeds": SEEDS, "elapsed_s": elapsed}, indent=2))
+    print("\n".join(L))
+    print(f"\nWrote {out}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("outputs/validation"))
     ap.add_argument("--heldout-csv", type=Path,
                     default=Path("outputs/refcoco/20261207_011918/per_item.csv"),
                     help="held-out RefCOCO run whose first items V3 uses (read only)")
+    ap.add_argument("--dstar-addendum", type=Path, default=None,
+                    help="only re-run V1 and V2 with A, D, D* and write the addendum into this folder")
     args = ap.parse_args()
+    if args.dstar_addendum is not None:
+        dstar_addendum(args.dstar_addendum)
+        return
 
     seed_everything(SEEDS["global"])
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

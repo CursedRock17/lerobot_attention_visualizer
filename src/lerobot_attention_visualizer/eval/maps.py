@@ -7,6 +7,11 @@ examples/validate_attention.py, so "variant D" means the same thing everywhere.
   B  phrase tokens, all layers
   C  phrase tokens, middle layers 8-23
   D  C / attention under GENERIC_PROMPT (relative attention, Zhang et al. 2025)
+  D* (key "Dstar") = C / sum(C) - G / sum(G), G = generic-prompt map. Chosen on
+     dev data only (seed-0 RefCOCO + V1 synthetic) by examples/select_dstar.py,
+     run 20261207_014813: best mean of RefCOCO pointing hit and V1 exact-cell
+     hit among D_s(lam) = C / (G + lam*mean(G)), lam in {0.1, 0.3, 1, 3}, and
+     this difference map. Locked; do not re-tune on held-out data.
 """
 
 from __future__ import annotations
@@ -19,7 +24,22 @@ from . import grounding as g
 TEMPLATE = "Where is the {phrase}?"
 GENERIC_PROMPT = "Write a general description of the image."
 MID_LAYERS = list(range(8, 24))
+DSTAR = {"name": "D_diff", "definition": "C/sum(C) - G/sum(G)", "selected_by": "select_dstar.py run 20261207_014813"}
 N_IMAGE_TOKENS = 64
+
+
+def damped_relative(c: torch.Tensor, generic: torch.Tensor, lam: float) -> torch.Tensor:
+    """D_s = C / (G + lam * mean(G)): relative attention with a damped denominator.
+
+    lam = 0 recovers D. Larger lam stops near-zero generic cells (flat image
+    regions) from blowing up the ratio; lam -> inf tends to C (up to scale).
+    """
+    return c / (generic + lam * generic.mean())
+
+
+def diff_map(c: torch.Tensor, generic: torch.Tensor) -> torch.Tensor:
+    """D_diff = C / sum(C) - G / sum(G): prompt attention minus generic, as shares."""
+    return c / c.sum() - generic / generic.sum()
 
 
 def check_image_tokens(viz) -> None:
@@ -74,5 +94,6 @@ def compute_maps(
     if generic is None:
         generic = generic_map(viz, image)
     maps["D"] = g.relative(maps["C"], generic)
+    maps["Dstar"] = diff_map(maps["C"], generic)
     maps["generic"] = generic
     return maps, info

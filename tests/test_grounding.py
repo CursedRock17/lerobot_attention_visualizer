@@ -97,3 +97,21 @@ def test_random_baseline_seeded():
     a = g.random_baseline(np.random.default_rng(1))
     b = g.random_baseline(np.random.default_rng(1))
     assert torch.equal(a, b) and a.shape == (8, 8)
+
+
+def test_damped_relative_and_diff_map():
+    from lerobot_attention_visualizer.eval.maps import damped_relative, diff_map
+
+    c = torch.rand(8, 8) + 0.1
+    gen = torch.rand(8, 8) + 0.1
+    # lam = 0 is the original ratio; large lam tends to C up to scale.
+    assert torch.allclose(damped_relative(c, gen, 0.0), c / gen)
+    big = damped_relative(c, gen, 1e6)
+    assert torch.allclose(big / big.sum(), c / c.sum(), atol=1e-5)
+    # Undamped (lam = 0), a near-zero generic cell dominates the ratio: the D failure mode.
+    gen2 = gen.clone()
+    gen2[0, 0] = 1e-9
+    assert g.peak_cell(damped_relative(c, gen2, 0.0)) == (0, 0)
+    d = diff_map(c, gen)
+    assert d.sum().abs() < 1e-5  # difference of two distributions
+    assert torch.allclose(diff_map(gen, gen), torch.zeros(8, 8), atol=1e-7)

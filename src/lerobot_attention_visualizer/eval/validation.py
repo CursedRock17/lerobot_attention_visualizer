@@ -55,6 +55,18 @@ def scene(
     return np.array(img)
 
 
+def v1_spec(seed: int, jitter_px: int = 8, repeats: int = 3) -> list[dict]:
+    """V1 position-sweep layouts: every cell x `repeats`, jitter in [-jitter_px, jitter_px]."""
+    rng = np.random.default_rng(seed)
+    spec = []
+    for rep in range(repeats):
+        for k in range(GRID * GRID):
+            r, c = divmod(k, GRID)
+            jit = tuple(int(x) for x in rng.integers(-jitter_px, jitter_px + 1, 2))
+            spec.append({"rep": rep, "true": (r, c), "jitter": jit})
+    return spec
+
+
 def chebyshev(a: tuple[int, int], b: tuple[int, int]) -> int:
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
