@@ -1,0 +1,154 @@
+"""Score prompt->image attention maps against ground-truth boxes.
+
+Pure functions on tensors / arrays, so they can be unit-tested without the model
+and reused for any dataset that gives (image, phrase, box).
+
+Conventions
+-----------
+- An attention map is a (8, 8) tensor over the pixel-shuffled image-token grid,
+  row-major, covering the whole image (SmolVLM stretches to 512x512, no pad).
+- A box is (x, y, w, h) in original-image pixels (COCO convention).
+- image_hw is (H, W) of the original image.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+GRID = 8
+
+
+def phrase_rows(pieces: Sequence[str], prompt_rows: torch.Tensor, start: int, end: int) -> torch.Tensor:
+    """Prompt-row positions whose characters overlap prompt[start:end].
+
+    `pieces` are the prompt tokens as text, with "".join(pieces) == prompt
+    (what SmolVLMAttention.tokens() returns). `prompt_rows` are their sequence
+    positions. A token counts if any of its characters fall inside the span.
+    """
+    keep, pos = [], 0
+    for i, piece in enumerate(pieces):
+        lo, hi = pos, pos + len(piece)
+        if lo < end and hi > start:
+            keep.append(i)
+        pos = hi
+    return prompt_rows[keep]
+
+
+def reduce_attention(
+    attn: torch.Tensor,
+    rows: torch.Tensor,
+    cols: torch.Tensor,
+    layers: Sequence[int] | None = None,
+) -> torch.Tensor:
+    """(L, H, T, T) attention -> (8, 8) map: mean over layers, heads and `rows`."""
+    a = attn if layers is None else attn[list(layers)]
+    a = a.float().mean(dim=1)  # heads -> (L, T, T)
+    sub = a[:, rows][:, :, cols]  # (L, R, 64)
+    return sub.mean(dim=(0, 1)).view(GRID, GRID)
+
+
+def relative(target: torch.Tensor, generic: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    """Relative attention: target / generic-prompt attention, per cell.
+
+    Cancels image positions that draw attention regardless of the prompt
+    (sinks, positional hot spots). Zhang et al., "MLLMs Know Where to Look",
+    ICLR 2025.
+    """
+    return target / (generic + eps)
+
+
+def center_baseline(sigma_cells: float = GRID / 4) -> torch.Tensor:
+    """2-D Gaussian centered on the grid: the 'always look at the middle' map."""
+    c = torch.arange(GRID, dtype=torch.float32) - (GRID - 1) / 2
+    g = torch.exp(-(c**2) / (2 * sigma_cells**2))
+    return g[:, None] * g[None, :]
+
+
+def random_baseline(rng: np.random.Generator) -> torch.Tensor:
+    """Uniform random map; its peak is a uniformly random cell."""
+    return torch.from_numpy(rng.random((GRID, GRID)).astype(np.float32))
+
+
+def peak_cell(heat: torch.Tensor) -> tuple[int, int]:
+    """(row, col) of the hottest cell."""
+    return divmod(int(heat.argmax()), GRID)
+
+
+def pointing_hit(heat: torch.Tensor, box: Sequence[float], image_hw: tuple[int, int]) -> bool:
+    """True if the center of the hottest cell lies inside the box."""
+    h, w = image_hw
+    r, c = peak_cell(heat)
+    px, py = (c + 0.5) * w / GRID, (r + 0.5) * h / GRID
+    x, y, bw, bh = box
+    return x <= px <= x + bw and y <= py <= y + bh
+
+
+def upsample(heat: torch.Tensor, image_hw: tuple[int, int]) -> torch.Tensor:
+    """Bilinear-upsample an (8, 8) map to image_hw, clamped non-negative."""
+    up = F.interpolate(heat.float()[None, None], size=image_hw, mode="bilinear", align_corners=False)
+    return up[0, 0].clamp_min(0.0)
+
+
+def energy_in_box(heat: torch.Tensor, box: Sequence[float], image_hw: tuple[int, int]) -> float:
+    """Share of the upsampled heat mass that falls inside the box (0..1).
+
+    A uniform map scores box_area_fraction(); higher means more concentrated
+    on the target.
+    """
+    up = upsample(heat, image_hw)
+    total = float(up.sum())
+    if total <= 0:
+        return 0.0
+    x0, y0, x1, y1 = _box_pixels(box, image_hw)
+    return float(up[y0:y1, x0:x1].sum()) / total
+
+
+def box_area_fraction(box: Sequence[float], image_hw: tuple[int, int]) -> float:
+    """Box area / image area, clipped to the image (chance level for energy)."""
+    x0, y0, x1, y1 = _box_pixels(box, image_hw)
+    return (x1 - x0) * (y1 - y0) / (image_hw[0] * image_hw[1])
+
+
+def _box_pixels(box: Sequence[float], image_hw: tuple[int, int]) -> tuple[int, int, int, int]:
+    # Round outward to whole pixels and clip to the image.
+    h, w = image_hw
+    x, y, bw, bh = box
+    x0, y0 = max(0, math.floor(x)), max(0, math.floor(y))
+    x1, y1 = min(w, math.ceil(x + bw)), min(h, math.ceil(y + bh))
+    return x0, y0, max(x0, x1), max(y0, y1)
+
+
+def bootstrap_ci(
+    values: Sequence[float], n_boot: int = 2000, alpha: float = 0.05, seed: int = 0
+) -> tuple[float, float, float]:
+    """(mean, lo, hi) percentile-bootstrap CI of the mean."""
+    v = np.asarray(values, dtype=np.float64)
+    if v.size == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    means = v[rng.integers(0, v.size, (n_boot, v.size))].mean(axis=1)
+    lo, hi = np.quantile(means, [alpha / 2, 1 - alpha / 2])
+    return float(v.mean()), float(lo), float(hi)
+
+
+def mcnemar_exact(hits_a: Sequence[bool], hits_b: Sequence[bool]) -> tuple[int, int, float]:
+    """Exact two-sided McNemar test on paired hit/miss outcomes.
+
+    Returns (b, c, p): b = A hit & B miss, c = A miss & B hit, and the p-value
+    of a two-sided binomial test of b vs c at 0.5.
+    """
+    a = np.asarray(hits_a, dtype=bool)
+    b_ = np.asarray(hits_b, dtype=bool)
+    b = int((a & ~b_).sum())
+    c = int((~a & b_).sum())
+    n = b + c
+    if n == 0:
+        return b, c, 1.0
+    k = min(b, c)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
+    return b, c, min(1.0, 2 * tail)

@@ -30,3 +30,5 @@ outputs/
 .claude
 TODO.md
 docs/superpowers
+# Local image datasets (synced from Drive)
+dataset/
