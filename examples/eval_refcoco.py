@@ -39,18 +39,22 @@ from PIL import Image, ImageDraw
 
 from lerobot_attention_visualizer import SmolVLMAttention
 from lerobot_attention_visualizer.eval import grounding as g
+from lerobot_attention_visualizer.eval.maps import MID_LAYERS, TEMPLATE, compute_maps
 from lerobot_attention_visualizer.visualizer.overlay import patch_heatmap_to_image
 
 SPLITS = {"refcoco": "lmms-lab-encoder/RefCOCO", "refcoco+": "lmms-lab-encoder/RefCOCOplus"}
-TEMPLATE = "Where is the {phrase}?"
-GENERIC_PROMPT = "Write a general description of the image."
-MID_LAYERS = list(range(8, 24))
 VARIANTS = ["A", "B", "C", "D", "center", "random"]
 PAIRS = [("D", "A"), ("D", "C"), ("C", "B"), ("A", "center"), ("B", "center"), ("C", "center"), ("D", "center")]
 
 
-def sample_split(name: str, repo: str, n: int, seed: int) -> tuple[list[dict], int]:
-    """n rows from the val split: distinct images, boxes >= one 8x8 cell."""
+def sample_split(
+    name: str, repo: str, n: int, seed: int, exclude: set[str] = frozenset()
+) -> tuple[list[dict], int]:
+    """n rows from the val split: distinct images, boxes >= one 8x8 cell.
+
+    `exclude` holds image keys (file_name minus the _<k>.jpg suffix) that must
+    not be sampled, e.g. every image used by an earlier run.
+    """
     from datasets import load_dataset
 
     ds = load_dataset(repo, split="val")
@@ -62,7 +66,7 @@ def sample_split(name: str, repo: str, n: int, seed: int) -> tuple[list[dict], i
         # file_name is COCO_train2014_<id>_<k>.jpg; one object per image.
         image_key = row["file_name"].rsplit("_", 1)[0]
         phrase = (row["answer"] or [""])[0].strip()
-        if image_key in seen or not phrase:
+        if image_key in seen or image_key in exclude or not phrase:
             continue
         full = ds[int(i)]
         img = full["image"]
@@ -83,26 +87,12 @@ def score_item(viz: SmolVLMAttention, item: dict, rng: np.random.Generator) -> t
     """Return (maps, record) for one item."""
     image = np.array(item["image"].convert("RGB"))
     hw = image.shape[:2]
-    prompt = TEMPLATE.format(phrase=item["phrase"])
 
-    # Prompt forward: A uses every prompt token; B-D only the phrase tokens.
-    viz.run(image, prompt)
-    pieces = viz.tokens()
-    joined = "".join(pieces)
-    start = joined.find(item["phrase"])
-    if start < 0:  # tokenizer normalized the text; fall back to all prompt rows
-        rows, phrase_ok = viz.prompt_rows, False
-    else:
-        rows, phrase_ok = g.phrase_rows(pieces, viz.prompt_rows, start, start + len(item["phrase"])), True
-    maps = {
-        "A": g.reduce_attention(viz.attn, viz.prompt_rows, viz.image_cols),
-        "B": g.reduce_attention(viz.attn, rows, viz.image_cols),
-        "C": g.reduce_attention(viz.attn, rows, viz.image_cols, MID_LAYERS),
-    }
-    # Generic forward on the same image: what the model attends to anyway.
-    viz.run(image, GENERIC_PROMPT)
-    generic = g.reduce_attention(viz.attn, viz.prompt_rows, viz.image_cols, MID_LAYERS)
-    maps["D"] = g.relative(maps["C"], generic)
+    # A uses every prompt token; B-D only the phrase tokens; D also runs the
+    # generic prompt on the same image. Shared definition: eval/maps.py.
+    maps, info = compute_maps(viz, image, item["phrase"])
+    maps.pop("generic")
+    rows, phrase_ok = info["phrase_rows"], info["phrase_ok"]
     maps["center"] = g.center_baseline()
     maps["random"] = g.random_baseline(rng)
 
@@ -187,15 +177,24 @@ def main() -> None:
     ap.add_argument("--dev", type=int, default=50, help="contact sheets for the first N items")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=Path("outputs/refcoco"))
+    ap.add_argument("--exclude-csv", type=Path, nargs="*", default=[],
+                    help="per_item.csv files from earlier runs; their images are never sampled")
     args = ap.parse_args()
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.out / stamp
     (out / "dev").mkdir(parents=True, exist_ok=True)
 
+    exclude = set()
+    for path in args.exclude_csv:
+        with open(path) as f:
+            exclude |= {r["file_name"].rsplit("_", 1)[0] for r in csv.DictReader(f)}
+    if exclude:
+        print(f"excluding {len(exclude)} images from {len(args.exclude_csv)} earlier run(s)")
+
     items, skipped = [], {}
     for name, repo in SPLITS.items():
-        picked, skipped[name] = sample_split(name, repo, args.per_split, args.seed)
+        picked, skipped[name] = sample_split(name, repo, args.per_split, args.seed, exclude)
         items += picked
     # Interleave splits so the dev set mixes RefCOCO and RefCOCO+.
     items = [it for pair in zip(items[: args.per_split], items[args.per_split:]) for it in pair] + \
@@ -222,6 +221,7 @@ def main() -> None:
 
     meta = {"timestamp": stamp, "model": "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
             "device": viz.device, "seed": args.seed, "per_split": args.per_split,
+            "excluded_images": len(exclude),
             "skipped_note": ", ".join(f"{k}: {v}" for k, v in skipped.items())}
     summarize(records, out, meta)
     print(f"\nWrote {out}")
