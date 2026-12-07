@@ -127,3 +127,11 @@ def test_cochran_armitage():
     assert down["z"] < 0 and up["z"] == pytest.approx(-down["z"]) and down["p"] < 1e-6
     # Hand-computed: p_bar = 0.4, T = -40, Var = 0.24 * (500 - 300**2/300) = 48.
     assert down["z"] == pytest.approx(-40 / 48**0.5)
+
+
+def test_binomial_test():
+    assert g.binomial_test(10, 10, 0.5) == pytest.approx(2 * 0.5**10)
+    assert g.binomial_test(5, 10, 0.5) == pytest.approx(1.0)
+    # One-sided extreme vs a skewed null: P(X >= 9 | n=10, p=0.3) dominates the two-sided sum.
+    p = g.binomial_test(9, 10, 0.3)
+    assert 0 < p < 1e-3

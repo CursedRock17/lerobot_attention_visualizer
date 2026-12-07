@@ -127,3 +127,12 @@ def parse_left_right(text: str) -> str | None:
 def half_of_x(x: float, width: int) -> str:
     """'left' if x is in the left half of the image, else 'right'."""
     return "left" if x < width / 2 else "right"
+BINARY_TEMPLATE_2 = (
+    "Is the {phrase} in the left half or the right half of this image? Answer with one word: left or right."
+)
+
+
+def box_straddles_midline(box: Sequence[float], width: int) -> bool:
+    """True if the (x, y, w, h) box crosses the vertical midline (ambiguous left/right item)."""
+    x, _, w, _ = box
+    return x < width / 2 < x + w

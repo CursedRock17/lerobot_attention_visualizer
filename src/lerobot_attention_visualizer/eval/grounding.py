@@ -173,3 +173,23 @@ def cochran_armitage(successes: Sequence[int], totals: Sequence[int], scores: Se
         return {"z": float("nan"), "p": float("nan"), "proportions": (x / n).tolist()}
     z = stat / math.sqrt(var)
     return {"z": z, "p": math.erfc(abs(z) / math.sqrt(2)), "proportions": (x / n).tolist()}
+
+
+def binomial_test(k: int, n: int, p: float) -> float:
+    """Exact two-sided binomial test of k successes in n trials against rate p.
+
+    p-value = total probability of outcomes no more likely than the observed one
+    (the same convention as scipy.stats.binomtest).
+    """
+    if n == 0:
+        return float("nan")
+
+    def logpmf(i: int) -> float:
+        if p in (0.0, 1.0):
+            return 0.0 if (i == 0 and p == 0.0) or (i == n and p == 1.0) else -math.inf
+        return (math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1)
+                + i * math.log(p) + (n - i) * math.log1p(-p))
+
+    obs = logpmf(k)
+    total = sum(math.exp(lp) for lp in (logpmf(i) for i in range(n + 1)) if lp <= obs + 1e-7)
+    return min(1.0, total)

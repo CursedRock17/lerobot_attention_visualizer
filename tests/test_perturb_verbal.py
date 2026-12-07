@@ -93,3 +93,9 @@ def test_reversed_template_has_same_options():
 
     opts = lambda t: sorted(_re.findall(r"[a-z]+-[a-z]+|center", t.split("one of:")[1]))
     assert opts(v.VERBAL_TEMPLATE_REVERSED) == opts(v.VERBAL_TEMPLATE)
+
+
+def test_box_straddles_midline():
+    assert v.box_straddles_midline([90, 0, 20, 10], 200)
+    assert not v.box_straddles_midline([0, 0, 100, 10], 200)  # ends exactly at the midline
+    assert not v.box_straddles_midline([100, 0, 50, 10], 200)
