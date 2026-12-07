@@ -83,3 +83,47 @@ def generate_answer(viz, image: np.ndarray, prompt: str, max_new_tokens: int = 8
         out = viz.model.generate(**inputs, do_sample=False, max_new_tokens=max_new_tokens)
     new = out[0, inputs["input_ids"].shape[1]:]
     return viz.processor.tokenizer.decode(new, skip_special_tokens=True).strip()
+
+
+# ---------------------------------------------------------------------------
+# Follow-up scoring helpers
+# ---------------------------------------------------------------------------
+VERBAL_TEMPLATE_REVERSED = (
+    "Where is the {phrase}? Answer with only one of: bottom-right, bottom-center, bottom-left, "
+    "middle-right, center, middle-left, top-right, top-center, top-left."
+)
+BINARY_TEMPLATE = "Is the {phrase} on the left or right side of the image? Answer left or right."
+_LEFT_RIGHT = re.compile(r"(?<![a-z])(left|right)(?![a-z])")
+
+
+def region_rect(region: str, hw: tuple[int, int]) -> tuple[float, float, float, float]:
+    """Pixel rectangle (x0, y0, x1, y1) of a named 3x3 region of an image of size hw = (H, W)."""
+    h, w = hw
+    k = REGIONS.index(region)
+    r, c = divmod(k, 3)
+    return c * w / 3, r * h / 3, (c + 1) * w / 3, (r + 1) * h / 3
+
+
+def region_intersects_box(region: str | None, box: Sequence[float], hw: tuple[int, int]) -> bool:
+    """Box-intersect rule: the region rectangle overlaps the (x, y, w, h) box with positive area."""
+    if region is None or region == "":
+        return False
+    x0, y0, x1, y1 = region_rect(region, hw)
+    bx, by, bw, bh = box
+    return min(x1, bx + bw) - max(x0, bx) > 0 and min(y1, by + bh) - max(y0, by) > 0
+
+
+def regions_hit_by_box(box: Sequence[float], hw: tuple[int, int]) -> int:
+    """How many of the 9 regions the box overlaps (uniform-guess chance = this / 9)."""
+    return sum(region_intersects_box(r, box, hw) for r in REGIONS)
+
+
+def parse_left_right(text: str) -> str | None:
+    """'left' or 'right' if exactly one of them appears in the answer, else None."""
+    found = set(_LEFT_RIGHT.findall(text.strip().lower()))
+    return found.pop() if len(found) == 1 else None
+
+
+def half_of_x(x: float, width: int) -> str:
+    """'left' if x is in the left half of the image, else 'right'."""
+    return "left" if x < width / 2 else "right"

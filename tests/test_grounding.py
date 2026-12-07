@@ -115,3 +115,15 @@ def test_damped_relative_and_diff_map():
     d = diff_map(c, gen)
     assert d.sum().abs() < 1e-5  # difference of two distributions
     assert torch.allclose(diff_map(gen, gen), torch.zeros(8, 8), atol=1e-7)
+
+
+def test_cochran_armitage():
+    # Flat proportions: no trend.
+    r = g.cochran_armitage([10, 20, 30], [100, 200, 300])
+    assert r["z"] == pytest.approx(0.0, abs=1e-12) and r["p"] == pytest.approx(1.0)
+    # Decreasing proportions give a negative z; mirror gives the opposite sign.
+    down = g.cochran_armitage([60, 40, 20], [100, 100, 100])
+    up = g.cochran_armitage([20, 40, 60], [100, 100, 100])
+    assert down["z"] < 0 and up["z"] == pytest.approx(-down["z"]) and down["p"] < 1e-6
+    # Hand-computed: p_bar = 0.4, T = -40, Var = 0.24 * (500 - 300**2/300) = 48.
+    assert down["z"] == pytest.approx(-40 / 48**0.5)

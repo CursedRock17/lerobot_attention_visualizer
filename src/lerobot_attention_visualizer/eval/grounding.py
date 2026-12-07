@@ -152,3 +152,24 @@ def mcnemar_exact(hits_a: Sequence[bool], hits_b: Sequence[bool]) -> tuple[int, 
     k = min(b, c)
     tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
     return b, c, min(1.0, 2 * tail)
+
+
+def cochran_armitage(successes: Sequence[int], totals: Sequence[int], scores: Sequence[float] | None = None) -> dict:
+    """Cochran-Armitage test for a linear trend in proportions across ordered groups.
+
+    Returns z (positive = proportion rises with score), two-sided p (normal
+    approximation) and the per-group proportions.
+    """
+    x = np.asarray(successes, dtype=np.float64)
+    n = np.asarray(totals, dtype=np.float64)
+    t = np.arange(len(n), dtype=np.float64) if scores is None else np.asarray(scores, dtype=np.float64)
+    keep = n > 0
+    x, n, t = x[keep], n[keep], t[keep]
+    big_n = n.sum()
+    p_bar = x.sum() / big_n
+    stat = float((t * (x - n * p_bar)).sum())
+    var = float(p_bar * (1 - p_bar) * ((n * t**2).sum() - (n * t).sum() ** 2 / big_n))
+    if var <= 0:
+        return {"z": float("nan"), "p": float("nan"), "proportions": (x / n).tolist()}
+    z = stat / math.sqrt(var)
+    return {"z": z, "p": math.erfc(abs(z) / math.sqrt(2)), "proportions": (x / n).tolist()}

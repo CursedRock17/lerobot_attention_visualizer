@@ -68,3 +68,28 @@ def test_regions_and_readout():
     heat = torch.zeros(8, 8)
     heat[3, 4] = 1  # cell center at (0.5625 W, 0.4375 H) -> center region
     assert v.peak_region(heat, hw) == "center"
+
+
+def test_region_rect_and_intersect():
+    hw = (300, 600)
+    assert v.region_rect("center", hw) == (200, 100, 400, 200)
+    assert v.region_intersects_box("center", [390, 190, 50, 50], hw)  # overlaps the corner
+    assert not v.region_intersects_box("top-left", [200, 100, 10, 10], hw)  # touches only at a point
+    assert not v.region_intersects_box(None, [0, 0, 600, 300], hw)
+    assert v.regions_hit_by_box([0, 0, 600, 300], hw) == 9
+    assert v.regions_hit_by_box([250, 120, 20, 20], hw) == 1
+
+
+def test_parse_left_right_and_half():
+    assert v.parse_left_right("Left.") == "left"
+    assert v.parse_left_right("right side") == "right"
+    assert v.parse_left_right("left and right") is None
+    assert v.parse_left_right("upright") is None
+    assert v.half_of_x(299.9, 600) == "left" and v.half_of_x(300, 600) == "right"
+
+
+def test_reversed_template_has_same_options():
+    import re as _re
+
+    opts = lambda t: sorted(_re.findall(r"[a-z]+-[a-z]+|center", t.split("one of:")[1]))
+    assert opts(v.VERBAL_TEMPLATE_REVERSED) == opts(v.VERBAL_TEMPLATE)
