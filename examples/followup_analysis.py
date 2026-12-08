@@ -1,11 +1,11 @@
 """Follow-up analysis: mostly re-scoring of existing runs (no change to maps, D*, or the test set).
 
-Inputs (read only):
-  outputs/intervention_1/20261207_021027/per_item.csv   Part C verbal + readouts
-  outputs/noise_1/20261207_015424/per_item.csv          Part A pointing hits
-  outputs/noise_1/20261207_015424/part_b_per_item.csv   Part B same-category bins
-  outputs/refcoco/20261207_011918/per_item.csv          seed-1 held-out items
-  COCO 2014 instances_train2014.json                     same-category boxes
+Inputs (read only; report run in brackets):
+  --intervention  eval_verbal.py per_item.csv        Part C verbal + readouts  [intervention_1/20261207_021027]
+  --noise         eval_noise.py per_item.csv         Part A pointing hits      [noise_1/20261207_015424]
+  --partb         eval_noise.py part_b_per_item.csv  Part B same-category bins [noise_1/20261207_015424]
+  --heldout-csv   eval_refcoco.py per_item.csv       seed-1 held-out items     [refcoco/20261207_011918]
+  --coco-ann      COCO 2014 instances_train2014.json same-category boxes
 
   1  9-region accuracy under two rules applied identically to every method:
      box-center (truth = region of the box center) and box-intersect (correct
@@ -19,10 +19,12 @@ Inputs (read only):
      whether the occluders covered another same-category instance.
   5  Two report figures (PNG + PDF, single-column width).
 
-Usage
+Usage (scripts/reproduce.sh runs every step in order and fills in the paths)
 -----
     conda activate lav
-    python examples/followup_analysis.py
+    python examples/followup_analysis.py --intervention outputs/intervention_1/<VERB>/per_item.csv \
+        --noise outputs/noise_1/<NOISE>/per_item.csv --partb outputs/noise_1/<NOISE>/part_b_per_item.csv \
+        --heldout-csv outputs/refcoco/<TEST>/per_item.csv
 Writes outputs/followup_1/<timestamp>/.
 """
 
@@ -367,10 +369,11 @@ def figure_partb(tr: dict, path: Path) -> None:
 # ---------------------------------------------------------------------------
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--intervention", type=Path, default=Path("outputs/intervention_1/20261207_021027/per_item.csv"))
-    ap.add_argument("--noise", type=Path, default=Path("outputs/noise_1/20261207_015424/per_item.csv"))
-    ap.add_argument("--partb", type=Path, default=Path("outputs/noise_1/20261207_015424/part_b_per_item.csv"))
-    ap.add_argument("--heldout-csv", type=Path, default=Path("outputs/refcoco/20261207_011918/per_item.csv"))
+    ap.add_argument("--intervention", type=Path, required=True, help="per_item.csv of the eval_verbal.py run")
+    ap.add_argument("--noise", type=Path, required=True, help="per_item.csv of the eval_noise.py run")
+    ap.add_argument("--partb", type=Path, required=True, help="part_b_per_item.csv of the same eval_noise.py run")
+    ap.add_argument("--heldout-csv", type=Path, required=True,
+                    help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
     ap.add_argument("--coco-ann", type=Path, default=Path.home() / ".cache/lav_coco/annotations/instances_train2014.json")
     ap.add_argument("--out", type=Path, default=Path("outputs/followup_1"))
     ap.add_argument("--ablation-n", type=int, default=ABLATION_N)

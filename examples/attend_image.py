@@ -12,6 +12,7 @@ Usage
     conda activate lav
     python examples/attend_image.py --image photo.HEIC --phrase "Monster Energy Can" --ask
 Writes outputs/attend_image/<timestamp>/ unless --out is given.
+For a phone-camera version in the browser, see examples/live_demo.py.
 """
 
 from __future__ import annotations
@@ -21,24 +22,10 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageOps
-
 from lerobot_attention_visualizer import SmolVLMAttention
-from lerobot_attention_visualizer.eval import grounding as g
-from lerobot_attention_visualizer.eval import validation as val
-from lerobot_attention_visualizer.eval import verbal as vb
-from lerobot_attention_visualizer.eval.maps import TEMPLATE, compute_maps
+from lerobot_attention_visualizer.eval.attend import attend, load_image
 
 MODEL_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
-
-
-def load_image(path: Path) -> np.ndarray:
-    if path.suffix.lower() in {".heic", ".heif"}:
-        import pillow_heif
-
-        pillow_heif.register_heif_opener()
-    return np.asarray(ImageOps.exif_transpose(Image.open(path)).convert("RGB"))
 
 
 def main() -> None:
@@ -51,29 +38,20 @@ def main() -> None:
     out = args.out or Path("outputs/attend_image") / datetime.now().strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
 
-    img = load_image(args.image)
-    h, w = img.shape[:2]
+    # Load the model once, then one prompt pass per map family (see eval/maps.py).
     viz = SmolVLMAttention(MODEL_ID)
-    maps, info = compute_maps(viz, img, args.phrase)
-    if not info["phrase_ok"]:
-        print("warning: phrase tokens not found in the prompt; B-D fall back to all prompt tokens")
+    result, sheet = attend(viz, load_image(args.image), args.phrase, ask=args.ask)
 
-    small = Image.fromarray(img).resize((600, round(600 * h / w)))
-    panels, result = [("original", small)], {"prompt": TEMPLATE.format(phrase=args.phrase), "peaks": {}}
+    # Without the phrase tokens, C/D/D* fall back to all prompt tokens; say so.
+    if not result["phrase_ok"]:
+        print("warning: phrase tokens not found in the prompt")
     print(result["prompt"])
-    for name, label in (("A", "A"), ("D", "D"), ("Dstar", "D*")):
-        cell = g.peak_cell(maps[name])
-        half = "left" if cell[1] < 4 else "right"
-        result["peaks"][label] = {"cell": list(cell), "half": half}
-        print(f"  {label:2s} peak cell (row, col) = {cell}  -> {half} half")
-        heat = maps[name].clamp_min(0) if name == "Dstar" else maps[name]  # D* is a difference map
-        panels.append((f"{label} peak {cell}", val.overlay(np.asarray(small), heat, cell)))
-    if args.ask:
-        q = vb.BINARY_TEMPLATE.format(phrase=args.phrase)
-        raw = vb.generate_answer(viz, img, q)
-        result["verbal"] = {"question": q, "raw": raw, "parsed": vb.parse_left_right(raw)}
-        print(f"  verbal: {q!r} -> {raw!r}")
-    val.sheet(panels).save(out / "overlay.png")
+    for name, peak in result["peaks"].items():
+        print(f"  {name:2s} peak cell (row, col) = {tuple(peak['cell'])}  -> {peak['half']} half")
+    if "verbal" in result:
+        print(f"  verbal: {result['verbal']['question']!r} -> {result['verbal']['raw']!r}")
+
+    sheet.save(out / "overlay.png")
     (out / "result.json").write_text(json.dumps(result, indent=2))
     print(f"wrote {out}/overlay.png")
 

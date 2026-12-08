@@ -18,11 +18,12 @@ not straddle the vertical midline, and one single-column figure.
 The maps are recomputed and their peaks checked against the stored noise_1
 run for the same conditions.
 
-Usage
+Usage (scripts/reproduce.sh runs every step in order and fills in the paths)
 -----
     conda activate lav
-    python examples/eval_binary.py              # 500 items x 6 conditions
-    python examples/eval_binary.py --limit 3    # smoke run
+    python examples/eval_binary.py --heldout-csv outputs/refcoco/<TEST>/per_item.csv \
+        --noise-csv outputs/noise_1/<NOISE>/per_item.csv       # 500 items x 6 conditions
+    (add --limit 3 for a smoke run)
 Writes outputs/binary_1/<timestamp>/.
 """
 
@@ -144,9 +145,10 @@ def figure(res: dict, path: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--heldout-csv", type=Path, default=Path("outputs/refcoco/20261207_011918/per_item.csv"))
-    ap.add_argument("--noise-csv", type=Path, default=Path("outputs/noise_1/20261207_015424/per_item.csv"),
-                    help="stored Part A run; its D / D* / C peaks are compared with the recomputed ones")
+    ap.add_argument("--heldout-csv", type=Path, required=True,
+                    help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
+    ap.add_argument("--noise-csv", type=Path, required=True,
+                    help="per_item.csv of the eval_noise.py run; its D / D* / C peaks are compared with the recomputed ones")
     ap.add_argument("--out", type=Path, default=Path("outputs/binary_1"))
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()

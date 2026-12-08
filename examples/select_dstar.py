@@ -1,7 +1,7 @@
 """Pick D* (a stabilized relative-attention map) on DEV data only.
 
 Dev data:
-  - the seed-0 RefCOCO sample (first run, outputs/refcoco/20261207_011242)
+  - the seed-0 RefCOCO sample (--dev-csv; in the report, run outputs/refcoco/20261207_011242)
   - the 192 V1 synthetic images (red square at every cell x 3 jitters)
 The seed-1 held-out sample is NOT touched.
 
@@ -14,10 +14,10 @@ Reference rows (not selectable): C, and the original D = C / G.
 Selection score = mean of (RefCOCO seed-0 pointing hit, V1 exact-cell hit).
 Ties go to the earlier candidate in CANDIDATES order.
 
-Usage
+Usage (scripts/reproduce.sh runs every step in order and fills in the paths)
 -----
     conda activate lav
-    python examples/select_dstar.py
+    python examples/select_dstar.py --dev-csv outputs/refcoco/<DEV>/per_item.csv
 Writes outputs/dev_selection/<timestamp>/.
 """
 
@@ -56,7 +56,8 @@ def candidate_maps(c: torch.Tensor, gen: torch.Tensor) -> dict[str, torch.Tensor
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dev-csv", type=Path, default=Path("outputs/refcoco/20261207_011242/per_item.csv"))
+    ap.add_argument("--dev-csv", type=Path, required=True,
+                    help="per_item.csv of the seed-0 (dev) eval_refcoco.py run")
     ap.add_argument("--out", type=Path, default=Path("outputs/dev_selection"))
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()

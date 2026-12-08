@@ -14,10 +14,10 @@ and D from eval/maps.py):
 
 PASS / FAIL criteria are fixed in CRITERIA below before anything runs.
 
-Usage
+Usage (scripts/reproduce.sh runs every step in order and fills in the paths)
 -----
     conda activate lav
-    python examples/validate_attention.py
+    python examples/validate_attention.py --heldout-csv outputs/refcoco/<TEST>/per_item.csv
 
 Writes outputs/validation/<timestamp>/: summary.md, summary.json,
 run_config.json, v0_audit.json, v1/v2/v3/v4 per-trial CSVs, figures/*.png.
@@ -418,15 +418,17 @@ def dstar_addendum(out: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("outputs/validation"))
-    ap.add_argument("--heldout-csv", type=Path,
-                    default=Path("outputs/refcoco/20261207_011918/per_item.csv"),
-                    help="held-out RefCOCO run whose first items V3 uses (read only)")
+    ap.add_argument("--heldout-csv", type=Path, default=None,
+                    help="per_item.csv of the seed-1 held-out eval_refcoco.py run; V3 uses its "
+                         "first items (read only). Required unless --dstar-addendum is given.")
     ap.add_argument("--dstar-addendum", type=Path, default=None,
                     help="only re-run V1 and V2 with A, D, D* and write the addendum into this folder")
     args = ap.parse_args()
     if args.dstar_addendum is not None:
         dstar_addendum(args.dstar_addendum)
         return
+    if args.heldout_csv is None:
+        ap.error("--heldout-csv is required (unless --dstar-addendum is given)")
 
     seed_everything(SEEDS["global"])
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

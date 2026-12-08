@@ -12,11 +12,11 @@ Part B  Count COCO 2014 instances of the target's category in each image
         (target matched to its COCO annotation by box IoU), bin 1 / 2 / 3-4 /
         5+, and report D* / D / C / center pointing hit per bin on clean images.
 
-Usage
+Usage (scripts/reproduce.sh runs every step in order and fills in the paths)
 -----
     conda activate lav
-    python examples/eval_noise.py                    # all 500 items
-    python examples/eval_noise.py --limit 5          # smoke run
+    python examples/eval_noise.py --heldout-csv outputs/refcoco/<TEST>/per_item.csv              # all 500 items
+    (add --limit 5 for a smoke run)
 
 Outputs: outputs/noise_1/<timestamp>/ (per_item.csv, part_b_per_item.csv,
 summary.md, summary.json, run_config.json, plots/*.png, conditions_example.png).
@@ -206,7 +206,8 @@ def conditions_example(item: dict, path: Path) -> None:
 # ---------------------------------------------------------------------------
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--heldout-csv", type=Path, default=Path("outputs/refcoco/20261207_011918/per_item.csv"))
+    ap.add_argument("--heldout-csv", type=Path, required=True,
+                    help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
     ap.add_argument("--coco-ann", type=Path,
                     default=Path.home() / ".cache/lav_coco/annotations/instances_train2014.json")
     ap.add_argument("--out", type=Path, default=Path("outputs/noise_1"))

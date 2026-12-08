@@ -19,11 +19,11 @@ Reports accuracy (95% bootstrap CIs), exact McNemar D*-readout (and D, C) vs
 verbal, the unparseable rate, verbal accuracy split by D*'s (and D's) pointing hit, compute per
 method, and 8 failure-case contact sheets.
 
-Usage
+Usage (scripts/reproduce.sh runs every step in order and fills in the paths)
 -----
     conda activate lav
-    python examples/eval_verbal.py               # 500 items x 4 conditions
-    python examples/eval_verbal.py --limit 3     # smoke run
+    python examples/eval_verbal.py --heldout-csv outputs/refcoco/<TEST>/per_item.csv             # 500 items x 4 conditions
+    (add --limit 3 for a smoke run)
 
 Outputs: outputs/intervention_1/<timestamp>/.
 """
@@ -138,7 +138,8 @@ def failure_sheet(img: np.ndarray, rec: dict, d_map: torch.Tensor, path: Path) -
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--heldout-csv", type=Path, default=Path("outputs/refcoco/20261207_011918/per_item.csv"))
+    ap.add_argument("--heldout-csv", type=Path, required=True,
+                    help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
     ap.add_argument("--out", type=Path, default=Path("outputs/intervention_1"))
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
