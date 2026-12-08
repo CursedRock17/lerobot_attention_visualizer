@@ -12,7 +12,12 @@ For each sampled (image, referring phrase, box) it prompts
   random  uniform random map
 
 Metrics: pointing hit (peak cell center inside the box) and energy-in-box
-(share of heat inside the box; chance = box area fraction).
+(share of heat inside the box; chance = box area fraction). D* (key "Dstar",
+see eval/maps.py) is also scored and written to per_item.csv, but is not in
+the summary tables.
+
+Seed 0 is the dev sample; seed 1 with --exclude-csv <seed-0 per_item.csv> is
+the held-out sample (no image shared with dev).
 
 Usage
 -----
@@ -42,8 +47,10 @@ from lerobot_attention_visualizer.eval import grounding as g
 from lerobot_attention_visualizer.eval.maps import MID_LAYERS, TEMPLATE, compute_maps
 from lerobot_attention_visualizer.visualizer.overlay import patch_heatmap_to_image
 
+# HF repos for the two datasets; both use the "val" split.
 SPLITS = {"refcoco": "lmms-lab-encoder/RefCOCO", "refcoco+": "lmms-lab-encoder/RefCOCOplus"}
 VARIANTS = ["A", "B", "C", "D", "center", "random"]
+# Paired McNemar tests in the summary: (first, second) map names.
 PAIRS = [("D", "A"), ("D", "C"), ("C", "B"), ("A", "center"), ("B", "center"), ("C", "center"), ("D", "center")]
 
 
@@ -57,6 +64,8 @@ def sample_split(
     """
     from datasets import load_dataset
 
+    # Walk the rows in a seeded random order; read metadata first so images are
+    # only decoded for rows that pass the cheap checks.
     ds = load_dataset(repo, split="val")
     meta = ds.select_columns(["file_name", "bbox", "answer"])
     order = np.random.default_rng(seed).permutation(len(ds))
@@ -68,6 +77,7 @@ def sample_split(
         phrase = (row["answer"] or [""])[0].strip()
         if image_key in seen or image_key in exclude or not phrase:
             continue
+        # A box smaller than one grid cell can't be resolved by an 8x8 map.
         full = ds[int(i)]
         img = full["image"]
         w, h = img.size
@@ -88,14 +98,16 @@ def score_item(viz: SmolVLMAttention, item: dict, rng: np.random.Generator) -> t
     image = np.array(item["image"].convert("RGB"))
     hw = image.shape[:2]
 
-    # A uses every prompt token; B-D only the phrase tokens; D also runs the
-    # generic prompt on the same image. Shared definition: eval/maps.py.
+    # A uses every prompt token; B-D and D* only the phrase tokens; D and D*
+    # also run the generic prompt on the same image. Shared definition: eval/maps.py.
+    # The raw generic map is an ingredient, not a scored variant, so drop it.
     maps, info = compute_maps(viz, image, item["phrase"])
     maps.pop("generic")
     rows, phrase_ok = info["phrase_rows"], info["phrase_ok"]
     maps["center"] = g.center_baseline()
     maps["random"] = g.random_baseline(rng)
 
+    # One CSV row: item metadata, then hit / energy / peak cell for every map.
     record = {"split": item["split"], "row": item["row"], "file_name": item["file_name"],
               "phrase": item["phrase"], "phrase_tokens": int(rows.numel()), "phrase_ok": phrase_ok,
               "img_h": hw[0], "img_w": hw[1], "bbox": json.dumps([round(v, 1) for v in item["bbox"]]),
@@ -110,6 +122,7 @@ def score_item(viz: SmolVLMAttention, item: dict, rng: np.random.Generator) -> t
 
 def contact_sheet(item: dict, maps: dict, record: dict, path: Path) -> None:
     """Image with GT box, then overlays for A-D, each tagged hit/miss."""
+    # Shrink to 320 px wide and scale the box to match.
     img = item["image"].convert("RGB")
     scale = 320 / img.width
     small = np.array(img.resize((320, max(1, round(img.height * scale)))))
@@ -119,6 +132,7 @@ def contact_sheet(item: dict, maps: dict, record: dict, path: Path) -> None:
     ImageDraw.Draw(base).rectangle([x, y, x + w, y + h], outline=(0, 255, 0), width=3)
     panels.append(("GT: " + item["phrase"][:40], base))
     for v in ["A", "B", "C", "D"]:
+        # Upsample the 8x8 map and color it with a black-red-yellow-white ramp.
         heat = patch_heatmap_to_image(maps[v], small.shape[:2])
         r, gch, b = (np.clip(heat * 3 - k, 0, 1) for k in (0, 1, 2))
         hr = (np.stack([r, gch, b], -1) * 255).astype(np.uint8)
@@ -126,6 +140,7 @@ def contact_sheet(item: dict, maps: dict, record: dict, path: Path) -> None:
         ImageDraw.Draw(im).rectangle([x, y, x + w, y + h], outline=(0, 255, 0), width=2)
         tag = "HIT" if record[f"{v}_hit"] else "miss"
         panels.append((f"{v}: {tag}  energy {record[f'{v}_energy']:.2f}", im))
+    # Lay the panels out in one row under an 18 px title strip.
     pw, ph = panels[0][1].size
     sheet = Image.new("RGB", (pw * len(panels), ph + 18), "white")
     draw = ImageDraw.Draw(sheet)
@@ -136,6 +151,8 @@ def contact_sheet(item: dict, maps: dict, record: dict, path: Path) -> None:
 
 
 def summarize(records: list[dict], out: Path, meta: dict) -> None:
+    """Write summary.json / summary.md: per-split CI tables plus paired tests."""
+    # Report all items together and each dataset on its own.
     groups = {"all": records}
     for s in SPLITS:
         groups[s] = [r for r in records if r["split"] == s]
@@ -146,6 +163,7 @@ def summarize(records: list[dict], out: Path, meta: dict) -> None:
     for gname, rs in groups.items():
         if not rs:
             continue
+        # Mean box area is the energy-in-box score of a flat map.
         chance = g.bootstrap_ci([r["box_frac"] for r in rs])
         summary["groups"][gname] = {"n": len(rs), "box_frac_mean": chance[0], "variants": {}}
         lines += [f"## {gname} (n={len(rs)}; mean box area = {chance[0]:.1%} of image = energy chance level)", "",
@@ -157,6 +175,7 @@ def summarize(records: list[dict], out: Path, meta: dict) -> None:
             lines.append(f"| {v} | {hit[0]:.1%} [{hit[1]:.1%}, {hit[2]:.1%}] | "
                          f"{en[0]:.3f} [{en[1]:.3f}, {en[2]:.3f}] |")
         lines.append("")
+    # Same items under both maps, so compare hits pairwise rather than by CI overlap.
     lines += ["## Paired pointing-hit comparisons (all items, exact McNemar)", "",
               "| comparison | first wins | second wins | p |", "|---|---|---|---|"]
     for a, b in PAIRS:
@@ -172,6 +191,7 @@ def summarize(records: list[dict], out: Path, meta: dict) -> None:
 
 
 def main() -> None:
+    """Sample items, score every map on each, write CSV, contact sheets and summary."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-split", type=int, default=250)
     ap.add_argument("--dev", type=int, default=50, help="contact sheets for the first N items")
@@ -185,6 +205,7 @@ def main() -> None:
     out = args.out / stamp
     (out / "dev").mkdir(parents=True, exist_ok=True)
 
+    # Images used by earlier runs (e.g. the dev sample) are kept out of this one.
     exclude = set()
     for path in args.exclude_csv:
         with open(path) as f:
@@ -200,10 +221,13 @@ def main() -> None:
     items = [it for pair in zip(items[: args.per_split], items[args.per_split:]) for it in pair] + \
         items[2 * min(args.per_split, len(items) // 2):]
 
+    # The rng only feeds the random baseline map.
     viz = SmolVLMAttention()
     rng = np.random.default_rng(args.seed)
     records, t0 = [], time.perf_counter()
     with open(out / "per_item.csv", "w", newline="") as f:
+        # Write each row as it is scored so a crash still leaves partial results;
+        # the header comes from the first record's keys.
         writer = None
         for i, item in enumerate(items):
             maps, rec = score_item(viz, item, rng)
@@ -215,6 +239,7 @@ def main() -> None:
             writer.writerow(rec)
             if i < args.dev:
                 contact_sheet(item, maps, rec, out / "dev" / f"{i:03d}.jpg")
+            # Progress line every 25 items.
             if (i + 1) % 25 == 0 or i + 1 == len(items):
                 el = time.perf_counter() - t0
                 print(f"  {i + 1}/{len(items)} items  {el:.0f}s  ({el / (i + 1):.2f}s/item)", flush=True)

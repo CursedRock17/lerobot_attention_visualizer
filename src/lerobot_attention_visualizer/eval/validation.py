@@ -1,5 +1,7 @@
-"""Helpers for examples/validate_attention.py: synthetic scenes, cell metrics, flips.
+"""Helpers for examples/validate_attention.py: synthetic scenes, cell metrics, flips, figures.
 
+These check that the 8x8 map is wired to the right image cells (V1 position sweep,
+mis-wiring signatures) and how it reacts to mirrored images / swapped words (V3).
 Pure functions (numpy / torch / PIL), no model access.
 Grid convention: cell index k = row * 8 + col, row 0 = top, col 0 = left.
 """
@@ -15,6 +17,7 @@ from PIL import Image, ImageDraw
 from ..visualizer.overlay import patch_heatmap_to_image
 from .grounding import GRID
 
+# Scenes are drawn at the model resolution, so one grid cell is exactly CELL px.
 SIZE = 512
 CELL = SIZE // GRID  # 64 px
 GREY = (128, 128, 128)
@@ -68,6 +71,7 @@ def v1_spec(seed: int, jitter_px: int = 8, repeats: int = 3) -> list[dict]:
 
 
 def chebyshev(a: tuple[int, int], b: tuple[int, int]) -> int:
+    """Chessboard distance between two cells (diagonal neighbours are 1 apart)."""
     return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
 
 
@@ -90,6 +94,7 @@ def bug_signatures(peak: tuple[int, int], true: tuple[int, int]) -> dict:
     (row<->col), vertically flipped, horizontally flipped. A mapping bug shows
     up as one of these rates beating the plain exact-hit rate.
     """
+    # None where the alternative equals the truth (no evidence either way).
     r, c = true
     alts = {"transpose": (c, r), "vflip": (GRID - 1 - r, c), "hflip": (r, GRID - 1 - c)}
     return {k: (peak == v) if v != true else None for k, v in alts.items()}
@@ -97,6 +102,7 @@ def bug_signatures(peak: tuple[int, int], true: tuple[int, int]) -> dict:
 
 def within1_chance() -> float:
     """P(uniform random peak is within one cell of a uniform random true cell)."""
+    # Count the (true, peak) pairs within one cell; edge and corner cells have fewer neighbours.
     n = 0
     for r in range(GRID):
         for c in range(GRID):
@@ -116,6 +122,7 @@ def swap_left_right(phrase: str) -> tuple[str, bool]:
     """Swap the words left<->right (case kept). Returns (new_phrase, changed)."""
 
     def _sub(m: re.Match) -> str:
+        """The opposite word, in the matched word's case (UPPER, Title or lower)."""
         w = m.group(0)
         new = "right" if w.lower() == "left" else "left"
         if w.isupper():
@@ -148,6 +155,7 @@ def pearson(a: torch.Tensor, b: torch.Tensor) -> float:
 # ---------------------------------------------------------------------------
 def overlay(image: np.ndarray, heat8: torch.Tensor, peak: tuple[int, int] | None = None) -> Image.Image:
     """50/50 blend of image and 'hot' heatmap; optional cyan box on the peak cell."""
+    # Same black -> red -> yellow -> white ramp as log_attention_overlay.
     heat = patch_heatmap_to_image(heat8, image.shape[:2])
     r, g, b = (np.clip(heat * 3 - k, 0, 1) for k in (0, 1, 2))
     hr = (np.stack([r, g, b], -1) * 255).astype(np.uint8)
@@ -158,6 +166,7 @@ def overlay(image: np.ndarray, heat8: torch.Tensor, peak: tuple[int, int] | None
 
 
 def draw_cell(im: Image.Image, cell: tuple[int, int], color, width: int = 2) -> None:
+    """Outline one 8x8 grid cell of `im` in place."""
     h, w = im.height, im.width
     r, c = cell
     ImageDraw.Draw(im).rectangle(
@@ -184,6 +193,7 @@ def grid_figure(trials: list[dict], title: str, cell_px: int = 80) -> Image.Imag
     im = Image.new("RGB", (n, n + 24), "white")
     d = ImageDraw.Draw(im)
     d.text((4, 5), title, fill="black")
+    # Shade each true cell green by its exact-hit rate (24 px title strip on top).
     by_cell: dict[tuple[int, int], list[dict]] = {}
     for t in trials:
         by_cell.setdefault(t["true"], []).append(t)
@@ -192,6 +202,7 @@ def grid_figure(trials: list[dict], title: str, cell_px: int = 80) -> Image.Imag
         shade = (int(255 - 175 * frac), 255, int(255 - 175 * frac))
         d.rectangle([c * cell_px, 24 + r * cell_px, (c + 1) * cell_px - 1, 24 + (r + 1) * cell_px - 1],
                     fill=shade, outline=(200, 200, 200))
+    # One red line per miss, from the true cell center to a dot on the peak.
     for t in trials:
         (tr, tc), (pr, pc) = t["true"], t["peak"]
         if (tr, tc) == (pr, pc):

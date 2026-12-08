@@ -1,3 +1,8 @@
+"""Evaluation helpers: map variants, box scoring, perturbations, verbal answers, held-out items.
+
+The package root re-exports the box-scoring and statistics functions from grounding.py.
+"""
+
 from .grounding import (
     bootstrap_ci,
     box_area_fraction,

@@ -56,6 +56,7 @@ V2_IMAGES = 100
 V3_ITEMS = 100
 VARIANTS = ["A", "D"]
 CHANCE_EXACT = 1 / 64
+# Written down before any results; main() turns each into a PASS / FAIL check.
 CRITERIA = {
     "V0": "every forward has 64 contiguous image tokens, and in the perturbation test the "
           "row-major hypothesis gets >= 48/64 top-1 matches and more than 2x any alternative "
@@ -72,16 +73,19 @@ CRITERIA = {
 
 
 def ci(values) -> list[float]:
+    """[mean, lo, hi] bootstrap 95% CI with the fixed bootstrap seed."""
     return list(g.bootstrap_ci(values, seed=SEEDS["bootstrap"]))
 
 
 def fmt(c, pct=True) -> str:
+    """Format a CI as percentages, or as plain numbers (signed if any part is negative)."""
     if pct:
         return f"{c[0]:.1%} [{c[1]:.1%}, {c[2]:.1%}]"
     return f"{c[0]:+.3f} [{c[1]:+.3f}, {c[2]:+.3f}]" if c[0] < 0 or c[1] < 0 else f"{c[0]:.3f} [{c[1]:.3f}, {c[2]:.3f}]"
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
+    """Write dict rows to CSV, header from the first row's keys."""
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -89,6 +93,7 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 
 def seed_everything(seed: int) -> None:
+    """Seed Python, NumPy and torch (CPU and CUDA) RNGs."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -99,6 +104,9 @@ def seed_everything(seed: int) -> None:
 # V0 token audit
 # ---------------------------------------------------------------------------
 def v0_token_audit(viz: SmolVLMAttention, examples: list[tuple[str, np.ndarray, str]]) -> dict:
+    """V0: dump token spans for each (name, image, phrase) and test the 8x8 reshape order."""
+    # Record where the image, prompt and phrase tokens sit so a human can read
+    # the spans and confirm the bookkeeping picks the right positions.
     out = {"examples": []}
     tok = viz.processor.tokenizer
     for name, image, phrase in examples:
@@ -131,6 +139,7 @@ def v0_token_audit(viz: SmolVLMAttention, examples: list[tuple[str, np.ndarray, 
     model, proc = viz.model, viz.processor
 
     def feats(img):
+        """The 64 image-token embeddings (vision encoder + connector), shape (64, D)."""
         inp = proc(text="<image>", images=[[Image.fromarray(img)]], return_tensors="pt").to(viz.device)
         with torch.inference_mode():
             f = model.model.get_image_features(inp["pixel_values"].to(model.dtype), inp.get("pixel_attention_mask"))
@@ -139,11 +148,13 @@ def v0_token_audit(viz: SmolVLMAttention, examples: list[tuple[str, np.ndarray, 
     base_img = np.full((val.SIZE, val.SIZE, 3), 128, np.uint8)
     base = feats(base_img)
     rng = np.random.default_rng(SEEDS["v0_perturb"])
+    # Candidate cell -> token index wirings; only row-major should match.
     hyp = {"row_major": lambda r, c: r * 8 + c, "transpose": lambda r, c: c * 8 + r,
            "vflip": lambda r, c: (7 - r) * 8 + c, "hflip": lambda r, c: r * 8 + (7 - c)}
     counts = {k: 0 for k in hyp}
     ranks = []
     for k in range(64):
+        # Fill cell (r, c) (a 64x64 pixel block) with noise; find the token that moved most.
         r, c = divmod(k, 8)
         p = base_img.copy()
         p[r * 64:(r + 1) * 64, c * 64:(c + 1) * 64] = rng.integers(0, 256, (64, 64, 3), dtype=np.uint8)
@@ -164,10 +175,12 @@ def v0_token_audit(viz: SmolVLMAttention, examples: list[tuple[str, np.ndarray, 
 # V1 position sweep (also reused by V4)
 # ---------------------------------------------------------------------------
 def v1_trials_spec() -> list[dict]:
+    """The 192 V1 layouts (64 cells x REPEATS jitters), fixed by the V1 seed."""
     return val.v1_spec(SEEDS["v1_jitter"], JITTER_PX, REPEATS)
 
 
 def run_position_sweep(viz: SmolVLMAttention, spec: list[dict], variants: list[str], keep_maps: int = 0):
+    """One red square per layout; per-trial peak errors and mis-wiring signatures per variant."""
     rows, kept = [], []
     for i, s in enumerate(spec):
         img = val.scene([("red_square", s["true"], s["jitter"])])
@@ -175,6 +188,7 @@ def run_position_sweep(viz: SmolVLMAttention, spec: list[dict], variants: list[s
         row = {"trial": i, "rep": s["rep"], "true_row": s["true"][0], "true_col": s["true"][1],
                "jitter_drow_px": s["jitter"][0], "jitter_dcol_px": s["jitter"][1]}
         for v in variants:
+            # Signatures are blank where a mis-wiring maps the cell onto itself.
             peak = g.peak_cell(maps[v])
             e = val.cell_errors(peak, s["true"])
             sig = val.bug_signatures(peak, s["true"])
@@ -183,12 +197,14 @@ def run_position_sweep(viz: SmolVLMAttention, spec: list[dict], variants: list[s
                         f"{v}_drow": e["drow"], f"{v}_dcol": e["dcol"],
                         **{f"{v}_sig_{k}": ("" if b is None else b) for k, b in sig.items()}})
         rows.append(row)
+        # Keep maps for the example figures: a corner cell and an off-center cell.
         if i < keep_maps or s["true"] in [(0, 0), (5, 2)] and s["rep"] == 0:
             kept.append((s, img, maps))
     return rows, kept
 
 
 def summarize_sweep(rows: list[dict], variants: list[str]) -> dict:
+    """Bootstrap CIs of hit rates, errors and signature rates per variant."""
     res = {}
     for v in variants:
         r = {"exact": ci([float(x[f"{v}_exact"]) for x in rows]),
@@ -196,6 +212,7 @@ def summarize_sweep(rows: list[dict], variants: list[str]) -> dict:
              "abs_err": ci([x[f"{v}_abs_err"] for x in rows]),
              "drow": ci([x[f"{v}_drow"] for x in rows]),
              "dcol": ci([x[f"{v}_dcol"] for x in rows])}
+        # Signature rate only over trials where that mis-wiring differs from the truth.
         for k in ["transpose", "vflip", "hflip"]:
             vals = [float(x[f"{v}_sig_{k}"]) for x in rows if x[f"{v}_sig_{k}"] != ""]
             r[f"sig_{k}"] = ci(vals)
@@ -204,6 +221,7 @@ def summarize_sweep(rows: list[dict], variants: list[str]) -> dict:
 
 
 def sweep_table(res: dict, variants: list[str]) -> list[str]:
+    """Markdown table rows for a position sweep, ending with a chance row."""
     lines = ["| variant | exact-cell hit | within-1-cell hit | mean abs error (cells) | "
              "mean signed drow | mean signed dcol | transpose sig. | vflip sig. | hflip sig. |",
              "|---|---|---|---|---|---|---|---|---|"]
@@ -220,10 +238,12 @@ def sweep_table(res: dict, variants: list[str]) -> list[str]:
 # V2 prompt switch
 # ---------------------------------------------------------------------------
 def v2_prompt_switch(viz: SmolVLMAttention, variants: list[str] = VARIANTS):
+    """V2: two objects per image, prompt for each in turn; does the peak follow the named one?"""
     rng = np.random.default_rng(SEEDS["v2_layout"])
     rows, kept = [], []
     objects = {"red square": "red_square", "blue circle": "blue_circle"}
     for i in range(V2_IMAGES):
+        # Two distinct cells at least 2 apart, so "named" and "other" never touch.
         while True:
             a, b = (tuple(int(x) for x in divmod(int(k), 8)) for k in rng.choice(64, 2, replace=False))
             if val.chebyshev(a, b) >= 2:
@@ -246,11 +266,13 @@ def v2_prompt_switch(viz: SmolVLMAttention, variants: list[str] = VARIANTS):
                 row[f"{v}_{key}_on_named"] = peak == cells[phrase]
                 row[f"{v}_{key}_on_named_within1"] = val.chebyshev(peak, cells[phrase]) <= 1
                 row[f"{v}_{key}_on_other"] = peak == cells[other]
+        # Did switching the prompt move the peak at all?
         for v in variants:
             row[f"{v}_moved"] = row[f"{v}_square_prompt_peak"] != row[f"{v}_circle_prompt_peak"]
         rows.append(row)
         if i < 2:
             kept.append((cells, img, per_prompt))
+    # Pool both prompts of every image (2 * V2_IMAGES trials per rate).
     res = {}
     for v in variants:
         named = [float(r[f"{v}_{k}_on_named"]) for r in rows for k in ("square", "circle")]
@@ -266,6 +288,7 @@ def v2_prompt_switch(viz: SmolVLMAttention, variants: list[str] = VARIANTS):
 # V3 flip equivariance
 # ---------------------------------------------------------------------------
 def v3_flip(viz: SmolVLMAttention, heldout_csv: Path):
+    """V3: D on an image vs D on its mirror image (phrase left/right swapped)."""
     from datasets import load_dataset
 
     repos = {"refcoco": "lmms-lab-encoder/RefCOCO", "refcoco+": "lmms-lab-encoder/RefCOCOplus"}
@@ -279,12 +302,16 @@ def v3_flip(viz: SmolVLMAttention, heldout_csv: Path):
         h, w = img.shape[:2]
         box = list(rec["bbox"])
         phrase = it["phrase"]
+        # Mirror the image, the box, and the words left/right so the phrase
+        # still names the same object.
         flipped = np.ascontiguousarray(img[:, ::-1])
         fphrase, swapped = val.swap_left_right(phrase)
         fbox = val.hflip_box(box, w)
         m0, _ = compute_maps(viz, img, phrase)
         m1, _ = compute_maps(viz, flipped, fphrase)
         d0, d1 = m0["D"], m1["D"]
+        # Equivariant: hflip(D(img)) should match D(flip img). Control: the same
+        # pair without re-flipping. hit_original_stored cross-checks the held-out run.
         row = {"idx": it["idx"], "split": it["split"], "row": it["row"], "phrase": phrase,
                "flipped_phrase": fphrase, "left_right_swapped": swapped,
                "pearson_equivariant": val.pearson(d0.flip(-1), d1),
@@ -315,6 +342,7 @@ def randomize_decoder_layers(viz: SmolVLMAttention) -> dict:
     std = viz.model.config.text_config.initializer_range
     layers = viz.model.model.text_model.layers
     before = sum(float(p.float().norm()) for p in layers.parameters())
+    # Matrices ~ N(0, init std); 1-D params (the norm weights) reset to 1.
     with torch.no_grad():
         for p in layers.parameters():
             if p.ndim >= 2:
@@ -330,6 +358,7 @@ def randomize_decoder_layers(viz: SmolVLMAttention) -> dict:
 # Figures and report
 # ---------------------------------------------------------------------------
 def v1_sheet(s, img, maps) -> Image.Image:
+    """V1 example figure: the scene with its true cell, then each variant's overlay."""
     base = Image.fromarray(img)
     val.draw_cell(base, s["true"], (0, 255, 0), 3)
     panels = [(f"true cell {s['true']}", base)]
@@ -342,6 +371,7 @@ def v1_sheet(s, img, maps) -> Image.Image:
 
 
 def v2_sheet(cells, img, per_prompt) -> Image.Image:
+    """V2 example figure: the scene, then D under each prompt with the named cell boxed."""
     panels = [("square " + str(cells["red square"]) + " circle " + str(cells["blue circle"]), Image.fromarray(img))]
     for phrase, maps in per_prompt.items():
         peak = g.peak_cell(maps["D"])
@@ -352,9 +382,11 @@ def v2_sheet(cells, img, per_prompt) -> Image.Image:
 
 
 def v3_sheet(img, flipped, box, fbox, phrase, fphrase, d0, d1, row) -> Image.Image:
+    """V3 example figure: D(img), D(flipped img) and hflip(D(img)), each with its box."""
     from PIL import ImageDraw
 
     def boxed(im, b):
+        """Draw an (x, y, w, h) box in green on `im` and return it."""
         x, y, w, h = b
         ImageDraw.Draw(im).rectangle([x, y, x + w, y + h], outline=(0, 255, 0), width=4)
         return im
@@ -368,6 +400,7 @@ def v3_sheet(img, flipped, box, fbox, phrase, fphrase, d0, d1, row) -> Image.Ima
 
 
 def verdict(ok: bool) -> str:
+    """Bold PASS / FAIL for the markdown report."""
     return "**PASS**" if ok else "**FAIL**"
 
 
@@ -376,6 +409,7 @@ def dstar_addendum(out: Path) -> None:
     variants = ["A", "D", "Dstar"]
     seed_everything(SEEDS["global"])
     (out / "figures").mkdir(parents=True, exist_ok=True)
+    # Fresh model and the same seeds, so A and D rows should match the main run.
     viz = SmolVLMAttention(MODEL_ID)
     t0 = time.perf_counter()
     v1_rows, v1_kept = run_position_sweep(viz, v1_trials_spec(), variants)
@@ -388,6 +422,7 @@ def dstar_addendum(out: Path) -> None:
     v2_rows, v2, _ = v2_prompt_switch(viz, variants)
     write_csv(out / "v2_trials_dstar.csv", v2_rows)
     elapsed = time.perf_counter() - t0
+    # Same V1 / V2 criteria as main(), applied to D*.
     ok_v1 = (all(-0.5 < v1["Dstar"][k][1] and v1["Dstar"][k][2] < 0.5 for k in ("drow", "dcol"))
              and all(v1["Dstar"]["exact"][0] > v1["Dstar"][f"sig_{k}"][0] for k in ("transpose", "vflip", "hflip")))
     ok_v2 = v2["Dstar"]["on_named"][1] > v2["Dstar"]["on_other"][2]
@@ -416,6 +451,7 @@ def dstar_addendum(out: Path) -> None:
 
 
 def main() -> None:
+    """Run V0-V4 (or only the D* addendum), then write verdicts, tables and figures."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("outputs/validation"))
     ap.add_argument("--heldout-csv", type=Path, default=None,
@@ -434,6 +470,7 @@ def main() -> None:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.out / stamp
     (out / "figures").mkdir(parents=True, exist_ok=True)
+    # Save the full setup before running so a crashed run is still documented.
     config = {"timestamp": stamp, "model": MODEL_ID, "image_splitting": False, "grid": "8x8",
               "mid_layers": [MID_LAYERS[0], MID_LAYERS[-1]], "template": TEMPLATE,
               "generic_prompt": GENERIC_PROMPT, "variants": VARIANTS, "seeds": SEEDS,
@@ -458,6 +495,7 @@ def main() -> None:
 
     # ---- V0
     print("V0 token audit")
+    # Audit one synthetic image and the first held-out RefCOCO item.
     from datasets import load_dataset
     with open(args.heldout_csv) as f:
         first = next(csv.DictReader(f))
@@ -475,6 +513,7 @@ def main() -> None:
     v1_rows, v1_kept = run_position_sweep(viz, spec, VARIANTS)
     write_csv(out / "v1_trials.csv", v1_rows)
     v1 = summarize_sweep(v1_rows, VARIANTS)
+    # Grid figures: per-cell hit count and a line from each miss to its peak.
     trials_d = [{"true": (r["true_row"], r["true_col"]), "peak": (r["D_peak_row"], r["D_peak_col"])} for r in v1_rows]
     trials_a = [{"true": (r["true_row"], r["true_col"]), "peak": (r["A_peak_row"], r["A_peak_col"])} for r in v1_rows]
     val.grid_figure(trials_d, "V1 D: green = exact hits (0-3 of 3); red line = true center -> peak").save(out / "figures/v1_grid_D.png")
@@ -499,6 +538,7 @@ def main() -> None:
 
     # ---- V4 (last: it destroys the loaded model's decoder)
     print("V4 model randomization")
+    # Same 192 layouts as V1, so V1 vs V4 differ only in the decoder weights.
     v4_info = randomize_decoder_layers(viz)
     v4_rows, _ = run_position_sweep(viz, spec, VARIANTS)
     write_csv(out / "v4_trials.csv", v4_rows)
@@ -507,6 +547,7 @@ def main() -> None:
     val.grid_figure(trials_r, "V4 D, decoder re-initialized: green = exact hits").save(out / "figures/v4_grid_D.png")
 
     # ---- verdicts (criteria fixed in CRITERIA above)
+    # CI checks: [1] is the lower bound, [2] the upper bound.
     c0 = v0["perturbation_top1_matches"]
     alt_max = max(c0[k] for k in ("transpose", "vflip", "hflip"))
     ok = {
@@ -521,6 +562,7 @@ def main() -> None:
     elapsed = time.perf_counter() - t0
 
     # ---- report
+    # summary.md: verdict table first, then one section per test.
     L = [f"# Validation suite: SmolVLM prompt->image attention visualizer", "",
          f"Run {stamp} · `{MODEL_ID}` on {viz.device} · no image splitting (one 512x512 view, 8x8 grid) · "
          f"middle layers {MID_LAYERS[0]}-{MID_LAYERS[-1]} · variants A and D from `eval/maps.py` (identical to "

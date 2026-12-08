@@ -63,6 +63,8 @@ TARGET = {"monster": "Monster can", "sprite": "Sprite cans (stacked)", "bottle":
 
 
 def load_photo(path: Path) -> np.ndarray:
+    """Open a HEIC/JPEG photo upright (EXIF rotation applied) as HWC uint8 RGB."""
+    # Lets PIL open iPhone .HEIC files.
     pillow_heif.register_heif_opener()
     return np.asarray(ImageOps.exif_transpose(Image.open(path)).convert("RGB"))
 
@@ -75,14 +77,17 @@ def object_at(cell: tuple[int, int]) -> str:
 
 
 def display(heat: torch.Tensor, name: str) -> torch.Tensor:
+    """Map as drawn: D* keeps only its positive part, other maps are unchanged."""
     return heat.clamp_min(0) if name == "Dstar" else heat  # D* is a difference map
 
 
 def label(name: str) -> str:
+    """Display name of a map key ("Dstar" -> "D*")."""
     return "D*" if name == "Dstar" else name
 
 
 def three_panel(img: np.ndarray, maps: dict, phrase: str, path: Path) -> None:
+    """Save the original, A and D overlays side by side (peak cell boxed) at single-column width."""
     h, w = img.shape[:2]
     fig, axes = plt.subplots(1, 3, figsize=(3.4, 3.4 * h / w / 3 + 0.35))
     panels = [("original", None), ("A", maps["A"]), ("D", maps["D"])]
@@ -102,6 +107,7 @@ def three_panel(img: np.ndarray, maps: dict, phrase: str, path: Path) -> None:
 
 
 def main() -> None:
+    """Compute the maps and both binary answers per object, save sheets/figures and the summary."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--image", type=Path, required=True)
     ap.add_argument("--out", type=Path, default=Path("outputs/ood_demo"))
@@ -114,22 +120,26 @@ def main() -> None:
     (out / "figures").mkdir()
     t0 = time.time()
 
+    # The model gets the full photo; overlays and figures use a DISPLAY_W-wide copy.
     img = load_photo(args.image)
     H, W = img.shape[:2]
-    small = np.asarray(Image.fromarray(img).resize((DISPLAY_W, round(DISPLAY_W * H / W)), Image.LANCZOS))
+    small =np.asarray(Image.fromarray(img).resize((DISPLAY_W, round(DISPLAY_W * H / W)), Image.LANCZOS))
     Image.fromarray(small).save(out / "original.png")
 
     viz = SmolVLMAttention(MODEL_ID)
     generic, results = None, {}
     for key, phrase in PHRASES.items():
+        # The generic-prompt map depends only on the image, so compute it once and reuse it.
         maps, info = compute_maps(viz, img, phrase, generic=generic)
         generic = maps["generic"]
         rec = {"phrase": phrase, "prompt": info["prompt"], "phrase_ok": bool(info["phrase_ok"]),
                "target": TARGET[key], "peaks": {}}
+        # Each map's peak cell, the hand-boxed object under it, and its side (cols 0-3 = left).
         for m in MAPS:
             cell = g.peak_cell(maps[m])
             rec["peaks"][label(m)] = {"cell": list(cell), "object": object_at(cell),
                                       "side": "left" if cell[1] < 4 else "right"}
+        # True side from the center of the target's hand box; then ask both binary phrasings.
         b = OBJECTS[TARGET[key]]
         rec["true_side"] = vb.half_of_x((b[0] + b[2]) / 2 * W, W)
         rec["verbal"] = {}
@@ -139,6 +149,7 @@ def main() -> None:
             rec["verbal"][vk] = {"question": q, "raw": raw, "parsed": vb.parse_left_right(raw)}
         results[key] = rec
 
+        # Contact sheet (original + all four maps) and the 3-panel report figure.
         panels = [("original", Image.fromarray(small))]
         for m in MAPS:
             cell = g.peak_cell(maps[m])
@@ -155,6 +166,7 @@ def main() -> None:
               "object_boxes_frac_xyxy": OBJECTS, "seconds": round(time.time() - t0, 1)}
     (out / "summary.json").write_text(json.dumps({"config": config, "results": results}, indent=2))
 
+    # summary.md: a peak-cell table per prompt, then a left/right table (verbal vs D / D* readout).
     lines = ["# OOD demo: IMG_9421", "",
              f"Model {MODEL_ID}, no splitting, layers 8-23, maps from eval/maps.py. "
              "Object boxes are hand-drawn approximations; cell (row, col) on the 8x8 grid, row 0 = top.", "",

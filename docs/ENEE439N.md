@@ -15,10 +15,7 @@ D = C / generic-prompt map; D* = C/sum(C) - G/sum(G), chosen on dev data).
 ```bash
 conda create -n lav python=3.12 -y      # pyproject requires >=3.12; our tested env was 3.11.15
 conda activate lav
-pip install -e .
-# extras used by the eval scripts (versions in the tested env):
-pip install "transformers==4.57.6" "datasets==4.8.5" "accelerate==1.13.0" num2words \
-            "matplotlib==3.11.2" "pillow-heif==1.9.0" pandas pytest
+pip install -e ".[eval,dev]"   # [eval] pins the versions the report was produced with
 ```
 
 Tested versions: torch 2.10.0+cu130, torchvision 0.25.0+cu130, transformers
@@ -48,7 +45,28 @@ Unit tests (no model, a few seconds):
 pytest tests -q -m "not slow"
 ```
 
-## 2. Quick start: one image
+## 2. Live demo: phone photo + prompt
+
+```bash
+python examples/live_demo.py            # prints http://<this machine's IP>:8000
+```
+
+Open the printed address on a phone (or laptop) on the same network, tap
+**Take / choose photo**, type an object ("Monster Energy Can"), and press
+**Where is it?**. The page shows the original next to maps A, D and D* with
+the peak cell boxed, the image half each map points to, and the model's own
+answer to "Is the &lt;object&gt; on the left or right side of the image?", which
+is the report's main contrast, live. A query takes 0.3-2 s once the model has
+loaded. Every query is saved (photo, overlay, result.json) under
+`outputs/live_demo/<timestamp>/`.
+
+- Phone: the photo button opens the camera directly; plain `http` is fine.
+- Laptop webcam: browsers only allow the webcam on a secure page, so tunnel
+  in and open `http://localhost:8000`: `ssh -L 8000:localhost:8000 <gb10>`,
+  then **Use webcam** / **Snap**.
+- Different port: `--port 8080`. Nothing to install beyond section 1.
+
+## 3. Quick start: one image from the command line
 
 ```bash
 python examples/attend_image.py --image photo.jpg --phrase "white water bottle" --ask
@@ -61,12 +79,23 @@ Accepts jpg / png / HEIC (EXIF rotation applied). Prints the peak cell
 `outputs/attend_image/<timestamp>/` (or `--out`). About 15 s on GB10 including
 model load.
 
-## 3. Reproduce the report
+## 4. Reproduce the report
 
-Run from the repo root with `lav` active. Each script writes to
-`outputs/<name>/<timestamp>/` (outputs are git-ignored). **Later scripts read
-`per_item.csv` from earlier runs; their defaults point at our timestamped
-folders, so pass your own paths** as shown with `<...>`.
+One command runs every step in order and wires each run's output folder into
+the steps that read it:
+
+```bash
+bash scripts/reproduce.sh                                   # full run, ~1 h on GB10
+QUICK=1 bash scripts/reproduce.sh                           # 3-5 items per step, checks the chain (~6 min)
+OOD_IMAGE=IMG_9421.HEIC bash scripts/reproduce.sh           # also the photo demo
+```
+
+It downloads the COCO annotations if they are missing and writes to
+`outputs/<step>/<timestamp>/` (`ROOT=...` to change; outputs are git-ignored).
+
+The individual steps are below. Each script writes to
+`outputs/<name>/<timestamp>/`; inputs from earlier runs are **required
+arguments** (shown as `<...>`, the timestamped folder that step created).
 
 | # | command | runtime (GB10) | output |
 |---|---|---|---|
@@ -103,7 +132,7 @@ Notes:
 - `demo_ood.py` uses hand-drawn object boxes for IMG_9421 (in the script);
   for other photos use `attend_image.py`.
 
-## 4. Report tables and figures
+## 5. Report tables and figures
 
 Drive folders are under `ENEE439n/Final/`.
 

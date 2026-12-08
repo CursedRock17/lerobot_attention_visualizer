@@ -67,10 +67,12 @@ N_SHEETS_EACH = 4
 
 
 def ci(values) -> list[float]:
+    """[mean, lo, hi] 95% bootstrap CI with the fixed bootstrap seed."""
     return list(g.bootstrap_ci(values, seed=SEEDS["bootstrap"]))
 
 
 def pct(c) -> str:
+    """Format a [mean, lo, hi] triple as 'mean% [lo%, hi%]'."""
     return f"{c[0]:.1%} [{c[1]:.1%}, {c[2]:.1%}]"
 
 
@@ -80,12 +82,14 @@ def diff_ci(a, b, n_boot: int = 2000) -> list[float]:
     if a.size == 0 or b.size == 0:
         return [float("nan")] * 3
     rng = np.random.default_rng(SEEDS["bootstrap_diff"])
+    # Resample each group separately (they are different items), n_boot times.
     d = a[rng.integers(0, a.size, (n_boot, a.size))].mean(1) - b[rng.integers(0, b.size, (n_boot, b.size))].mean(1)
     lo, hi = np.quantile(d, [0.025, 0.975])
     return [float(a.mean() - b.mean()), float(lo), float(hi)]
 
 
 def seed_everything(seed: int) -> None:
+    """Seed Python, NumPy and torch (CPU and CUDA) RNGs."""
     import random
 
     random.seed(seed)
@@ -100,6 +104,7 @@ def failure_sheet(img: np.ndarray, rec: dict, d_map: torch.Tensor, path: Path) -
     x, y, bw, bh = json.loads(rec["bbox"])
 
     def decorate(im: Image.Image) -> Image.Image:
+        """Draw the white 3x3 region grid and the green target box."""
         d = ImageDraw.Draw(im)
         for k in (1, 2):
             d.line([k * w / 3, 0, k * w / 3, h], fill=(255, 255, 255), width=2)
@@ -111,12 +116,15 @@ def failure_sheet(img: np.ndarray, rec: dict, d_map: torch.Tensor, path: Path) -
     # D* is a difference map (negative where the generic prompt attends more);
     # display only its positive part so the colour scale is not washed out.
     heat = patch_heatmap_to_image(d_map.clamp_min(0), (h, w))
+    # Simple black->red->yellow->white ramp, blended 50/50 with the image.
     r_, g_, b_ = (np.clip(heat * 3 - k, 0, 1) for k in (0, 1, 2))
     right = Image.fromarray((0.5 * img + 0.5 * (np.stack([r_, g_, b_], -1) * 255)).astype(np.uint8))
+    # Cyan outline on D*'s peak 8x8 cell (the cell the readout uses).
     pr, pc = g.peak_cell(d_map)
     ImageDraw.Draw(right).rectangle([pc * w / 8, pr * h / 8, (pc + 1) * w / 8, (pr + 1) * h / 8],
                                     outline=(0, 255, 255), width=4)
     right = decorate(right)
+    # Both panels at 360 px wide, side by side, with a text caption below.
     pw = 360
     left = left.resize((pw, round(h * pw / w)))
     right = right.resize((pw, round(h * pw / w)))
@@ -137,6 +145,7 @@ def failure_sheet(img: np.ndarray, rec: dict, d_map: torch.Tensor, path: Path) -
 
 
 def main() -> None:
+    """Run verbal answers and attention readouts on every item x condition, then write the report."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--heldout-csv", type=Path, required=True,
                     help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
@@ -144,6 +153,7 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
 
+    # Seed, make a timestamped output dir, and record the full config next to the results.
     seed_everything(SEEDS["global"])
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.out / stamp
@@ -161,14 +171,17 @@ def main() -> None:
     items = load_items(args.heldout_csv, args.limit)
     viz = SmolVLMAttention(MODEL_ID)
     t_maps, t_gen = [], []
+    # kept: (failure kind, is_clean) -> up to N_SHEETS_EACH (image, record, D* map) for contact sheets.
     records, kept = [], {}
     torch.cuda.reset_peak_memory_stats()
+    # Rows are written as they are produced, so a crash still leaves a usable per_item.csv.
     with open(out / "per_item.csv", "w", newline="") as f:
         writer = None
         for n_done, it in enumerate(items, 1):
             hw = it["image"].shape[:2]
             for cond in CONDITIONS:
                 img, _ = apply_condition(it["image"], cond, it["bbox"], SEEDS["perturb_item_base"] + it["idx"])
+                # Time the map forwards and the verbal generate() separately; sync so GPU work is counted.
                 torch.cuda.synchronize()
                 t = time.perf_counter()
                 maps, _ = compute_maps(viz, img, it["phrase"])
@@ -179,6 +192,7 @@ def main() -> None:
                 torch.cuda.synchronize()
                 t_gen.append(time.perf_counter() - t)
 
+                # Score verbal answer and each map's readout against the region of the box center.
                 gt = box_region(it["bbox"], hw)
                 parsed = parse_region(raw)
                 rec = {"idx": it["idx"], "split": it["split"], "row": it["row"], "phrase": it["phrase"],
@@ -207,6 +221,7 @@ def main() -> None:
                     pool = kept.setdefault((kind, cond == "clean"), [])
                     if len(pool) < N_SHEETS_EACH:
                         pool.append((img, rec, maps["Dstar"]))
+            # Progress line every 25 items.
             if n_done % 25 == 0 or n_done == len(items):
                 print(f"  {n_done}/{len(items)} items  maps {np.mean(t_maps) * 1e3:.0f} ms  "
                       f"generate {np.mean(t_gen) * 1e3:.0f} ms", flush=True)
@@ -219,7 +234,7 @@ def main() -> None:
             n_sheet += 1
             failure_sheet(img, rec, dmap, out / "failure_cases" / f"{n_sheet:02d}_{kind}_{rec['condition']}_idx{rec['idx']}.png")
 
-    # ---- summary
+    # ---- summary: per condition, accuracy CIs, McNemar vs verbal, and verbal accuracy split by map hit
     by_cond = defaultdict(list)
     for r in records:
         by_cond[r["condition"]].append(r)
@@ -232,9 +247,11 @@ def main() -> None:
                "always_center": ci([float(r["always_center_correct"]) for r in rs])}
         res[cond] = {"n": len(rs), "accuracy": acc,
                      "unparseable": ci([float(not r["verbal_parseable"]) for r in rs])}
+        # Paired test on the same items: b = map right / verbal wrong, c = the reverse.
         for m in ["Dstar", "D", "C"]:
             b, c, p = g.mcnemar_exact([r[f"{m}_readout_correct"] for r in rs], [r["verbal_correct"] for r in rs])
             res[cond][f"mcnemar_{m}_vs_verbal"] = {"map_only": b, "verbal_only": c, "p": p}
+        # Is the model more often verbally right when its attention peak lands inside the box?
         for m in ["Dstar", "D"]:
             hit = [float(r["verbal_correct"]) for r in rs if r[f"{m}_hit"]]
             miss = [float(r["verbal_correct"]) for r in rs if not r[f"{m}_hit"]]
@@ -251,6 +268,7 @@ def main() -> None:
                "n_calls_each": len(t_maps)}
     raw_examples = Counter(r["verbal_raw"] for r in records if not r["verbal_parseable"]).most_common(8)
 
+    # ---- summary.md: Markdown tables built line by line in L
     L = ["# Intervention: verbal 3x3 answer vs attention readout", "",
          f"Run {stamp} · `{MODEL_ID}` on {viz.device} · no image splitting · middle layers "
          f"{MID_LAYERS[0]}-{MID_LAYERS[-1]} · maps from `eval/maps.py` · test set = seed-1 held-out RefCOCO "

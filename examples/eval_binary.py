@@ -65,28 +65,34 @@ INK, MUTED, GRID, SURFACE, REF = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb", "#8
 
 
 def ci(values) -> list[float]:
+    """[mean, lo, hi] 95% bootstrap CI with the fixed bootstrap seed."""
     return list(g.bootstrap_ci(values, seed=SEEDS["bootstrap"]))
 
 
 def pct(c) -> str:
+    """Format a [mean, lo, hi] triple as 'mean% [lo%, hi%]'."""
     return f"{c[0]:.1%} [{c[1]:.1%}, {c[2]:.1%}]"
 
 
 def side_of_peak(heat: torch.Tensor, width: int) -> str:
+    """'left' or 'right': the image half holding the center of the map's peak cell."""
     _, c = g.peak_cell(heat)
     return vb.half_of_x((c + 0.5) * width / 8, width)
 
 
 def summarize(rows: list[dict]) -> dict:
+    """Accuracy CIs, McNemar map-vs-verbal and binomial-vs-majority tests for one set of rows."""
     n = len(rows)
     if n == 0:
         return {"n": 0}
+    # Majority baseline: always answer the more common true side in this subset.
     left = sum(r["gt_side"] == "left" for r in rows) / n
     maj_rate = max(left, 1 - left)
     out = {"n": n, "truth_left_share": left, "majority_side": "left" if left >= 0.5 else "right",
            "majority_rate": maj_rate,
            "acc": {m: ci([float(r[f"{m}_correct"]) for r in rows]) for m in METHODS},
            "mcnemar": {}, "binomial_vs_majority": {}}
+    # Paired McNemar of each map against each phrasing, plus "does it beat majority" for every method.
     for m in ["D", "Dstar"]:
         for v in ["verbal1", "verbal2"]:
             b, c, p = g.mcnemar_exact([r[f"{m}_correct"] for r in rows], [r[f"{v}_correct"] for r in rows])
@@ -101,6 +107,8 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def figure(res: dict, path: Path) -> None:
+    """Single-column plot of accuracy per condition (with CIs) for both phrasings, D and D*; PNG + PDF."""
+    # Headless backend: this runs on a server without a display.
     import matplotlib
 
     matplotlib.use("Agg")
@@ -112,17 +120,20 @@ def figure(res: dict, path: Path) -> None:
     fig.patch.set_facecolor(SURFACE)
     ax.set_facecolor(SURFACE)
     xs = np.arange(len(CONDS))
+    # Majority rate drawn as a plain reference line behind the markers.
     maj = [res[c]["all"]["majority_rate"] * 100 for c in CONDS]
     ax.plot(xs, maj, color=REF, lw=1.2, label="majority class", zorder=1)
     order = ["verbal1", "verbal2", "D", "Dstar"]
     labels = {"verbal1": "verbal, phrasing 1", "verbal2": "verbal, phrasing 2", "D": "D-readout", "Dstar": "D*-readout"}
     for j, m in enumerate(order):
+        # Spread the 4 methods around each x tick so their error bars do not overlap.
         off = (j - 1.5) * 0.14
         vals = [res[c]["all"]["acc"][m] for c in CONDS]
         y = [v[0] * 100 for v in vals]
         err = [[(v[0] - v[1]) * 100 for v in vals], [(v[2] - v[0]) * 100 for v in vals]]
         ax.errorbar(xs + off, y, yerr=err, fmt=MARKERS[m], color=COLORS[m], ms=3.6, mec=SURFACE, mew=0.6,
                     elinewidth=0.9, capsize=1.6, label=labels[m], zorder=3)
+    # Axis styling: light grid, no top/right spines, legend above the plot.
     ax.set_xticks(xs, [lab[c] for c in CONDS], color=INK, fontsize=6.3)
     ax.set_ylim(40, 85)
     ax.set_ylabel("left / right accuracy (%)", color=MUTED, fontsize=7)
@@ -144,6 +155,7 @@ def figure(res: dict, path: Path) -> None:
 
 
 def main() -> None:
+    """Score both verbal phrasings and the map readouts on every item x condition, then write the report."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--heldout-csv", type=Path, required=True,
                     help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
@@ -155,6 +167,7 @@ def main() -> None:
     torch.manual_seed(SEEDS["global"])
     np.random.seed(SEEDS["global"])
 
+    # Timestamped output dir with the full config saved next to the results.
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.out / stamp
     (out / "figures").mkdir(parents=True, exist_ok=True)
@@ -165,16 +178,19 @@ def main() -> None:
               "torch": torch.__version__, "cuda": torch.version.cuda}
     (out / "run_config.json").write_text(json.dumps(config, indent=2))
 
+    # Stored noise_1 rows keyed by (item, condition), used to check the recomputed peaks match.
     with open(args.noise_csv) as f:
         stored = {(int(r["idx"]), r["condition"]): r for r in csv.DictReader(f)}
     items = load_items(args.heldout_csv, args.limit)
     viz = SmolVLMAttention(MODEL_ID)
     rows, mismatches, t0 = [], 0, time.perf_counter()
+    # Rows are written as they are produced, so a crash still leaves a usable per_item.csv.
     with open(out / "per_item.csv", "w", newline="") as f:
         writer = None
         for n_done, it in enumerate(items, 1):
             h, w = it["image"].shape[:2]
             box = it["bbox"]
+            # Truth: the half holding the box center (perturbations do not move the box).
             gt = vb.half_of_x(box[0] + box[2] / 2, w)
             for cond in CONDS:
                 img, _ = apply_condition(it["image"], cond, box, SEEDS["perturb_item_base"] + it["idx"])
@@ -182,6 +198,7 @@ def main() -> None:
                 rec = {"idx": it["idx"], "split": it["split"], "row": it["row"], "phrase": it["phrase"],
                        "condition": cond, "img_w": w, "gt_side": gt,
                        "straddles_midline": vb.box_straddles_midline(box, w)}
+                # Map readouts: side of each map's peak; count peaks that differ from the stored run.
                 for m in MAPS:
                     peak = "%d,%d" % g.peak_cell(maps[m])
                     rec[f"{m}_peak"] = peak
@@ -189,6 +206,7 @@ def main() -> None:
                     rec[f"{m}_correct"] = rec[f"{m}_side"] == gt
                     if peak != stored[(it["idx"], cond)][f"{m}_peak"]:
                         mismatches += 1
+                # Verbal answers: one greedy generate() per phrasing; unparseable counts as wrong.
                 for v, tmpl in PROMPTS.items():
                     raw = vb.generate_answer(viz, img, tmpl.format(phrase=it["phrase"]), MAX_NEW_TOKENS)
                     parsed = vb.parse_left_right(raw)
@@ -200,16 +218,19 @@ def main() -> None:
                     writer = csv.DictWriter(f, fieldnames=list(rec))
                     writer.writeheader()
                 writer.writerow(rec)
+            # Progress line every 25 items.
             if n_done % 25 == 0 or n_done == len(items):
                 print(f"  {n_done}/{len(items)} items  {time.perf_counter() - t0:.0f}s  peak mismatches vs noise_1: "
                       f"{mismatches}", flush=True)
     elapsed = time.perf_counter() - t0
 
+    # Summaries per condition, on all items and on items whose box stays on one side of the midline.
     res = {c: {"all": summarize([r for r in rows if r["condition"] == c]),
                "unambiguous": summarize([r for r in rows if r["condition"] == c and not r["straddles_midline"]])}
            for c in CONDS}
     figure(res, out / "figures" / "fig_binary_accuracy")
 
+    # ---- summary.md: Markdown tables built line by line in L
     L = ["# Binary left / right: verbal answer vs attention readout", "",
          f"Run {stamp} · `{MODEL_ID}` on {viz.device} · no image splitting · middle layers {MID_LAYERS[0]}-"
          f"{MID_LAYERS[-1]} · maps from `eval/maps.py` (D* = {DSTAR['definition']}) · seed-1 held-out RefCOCO "

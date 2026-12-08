@@ -48,6 +48,9 @@ logging path.
 
 π0 uses the same SigLIP-style encoder and would be a near-identical port
 of `SmolVLAAttention`.
+
+For prompt->image attention in the SmolVLM decoder (the 8x8 maps used by
+eval/), see policies/smolvlm_new.py instead.
 """
 
 from __future__ import annotations
@@ -146,11 +149,13 @@ class VisionAttentionCapture:
         return self
 
     def __exit__(self, *exc):
+        """Remove every Q/K hook; pending snapshots are kept for drain_rollouts()."""
         for h in self._handles:
             h.remove()
         self._handles.clear()
 
     def _make_proj_hook(self, layer_idx: int, which: str):
+        """Forward hook that stores a projection's output as layer `layer_idx`'s Q or K."""
         def _hook(_mod, _inp, out: torch.Tensor):
             # Cache only the most recent forward — if the encoder runs on multiple
             # images in sequence, the caller is responsible for reading attention
@@ -181,9 +186,9 @@ class VisionAttentionCapture:
     def _layer_attention(self, cache: _LayerCache) -> torch.Tensor | None:
         """softmax(Q @ K^T / sqrt(d)) for one cached layer, or None if it didn't fire.
 
-        Stays in q.dtype throughout — under the encoder's autocast (bf16 on
-        modern GPUs) this is ~2× cheaper than upcasting to fp32, and the
-        rollout's head-mean + matmul chain is robust to bf16 noise.
+        Q @ K^T runs in q.dtype (bf16 under the encoder's autocast on modern
+        GPUs), which is ~2× cheaper than upcasting first; only the softmax is
+        done in float32, so the returned probs are float32.
         """
         if cache.q is None or cache.k is None:
             return None
@@ -197,8 +202,8 @@ class VisionAttentionCapture:
 
         scale = cache.head_dim**-0.5
         logits = torch.matmul(q, k.transpose(-1, -2)) * scale
-        # SiglipAttention does softmax in float32; match that for numerical
-        # consistency across the 729-token sequence (bf16 precision is marginal).
+        # SiglipAttention does softmax in float32; match that, since bf16 is too
+        # coarse for softmax over the long patch sequence.
         return F.softmax(logits.float(), dim=-1)
 
     def snapshot(self) -> None:
@@ -213,6 +218,7 @@ class VisionAttentionCapture:
             _LayerCache(q=c.q, k=c.k, num_heads=c.num_heads, head_dim=c.head_dim)
             for c in self._layers
         ])
+        # Clear live caches so a layer that skips the next forward reads as empty, not stale.
         for c in self._layers:
             c.q = None
             c.k = None
@@ -270,16 +276,19 @@ class VisionAttentionCapture:
         """
         rollout: torch.Tensor | None = None
         eye: torch.Tensor | None = None
+        # One layer at a time, first to last, so only one (B, H, S, S) tensor is alive.
         for cache in caches:
             probs = self._layer_attention(cache)
             if probs is None:
                 continue
             a = probs.mean(dim=1)  # (B, seq, seq), head-averaged
+            # Residual trick: add identity for the skip path, renormalize rows.
             if add_residual:
                 if eye is None or eye.shape[-1] != a.shape[-1]:
                     eye = torch.eye(a.shape[-1], device=a.device, dtype=a.dtype)
                 a = a + eye
                 a = a / a.sum(dim=-1, keepdim=True)
+            # Chain this layer onto the product of the layers below it.
             rollout = a if rollout is None else torch.matmul(a, rollout)
             del probs, a
         if rollout is None:
@@ -331,13 +340,14 @@ class SmolVLAAttention:
         self._orig_embed_image = None
 
     def __enter__(self) -> SmolVLAAttention:
+        """Install the Q/K hooks and wrap embed_image to snapshot after each camera."""
         # Install q_proj / k_proj forward hooks on every SigLIP attention layer.
         self._capture.__enter__()
 
         # `embed_image` is a method on SmolVLMWithExpertModel, not an nn.Module
         # submodule, so register_forward_hook doesn't apply — monkey-patch the
         # bound method. After each call (one per camera per chunk) we snapshot
-        # the rollout and reset the Q/K cache.
+        # the Q/K caches and reset them; the rollout is computed later.
         self._orig_embed_image = self.policy.model.vlm_with_expert.embed_image
 
         def _patched_embed_image(image):
@@ -349,6 +359,7 @@ class SmolVLAAttention:
         return self
 
     def __exit__(self, *exc) -> None:
+        """Restore the original embed_image and remove the Q/K hooks."""
         if self._orig_embed_image is not None:
             self.policy.model.vlm_with_expert.embed_image = self._orig_embed_image
             self._orig_embed_image = None
@@ -379,6 +390,7 @@ class SmolVLAAttention:
         if not rollouts:
             return
 
+        # Rollouts arrive in camera order; a count mismatch means we can't pair them.
         camera_keys = self.camera_keys()
         if len(rollouts) != len(camera_keys):
             return
@@ -388,6 +400,7 @@ class SmolVLAAttention:
             image = obs.get(cam_key)
             if not isinstance(image, np.ndarray) or image.dtype != np.uint8:
                 continue
+            # Patch grid -> camera-sized [0, 1] heatmap -> three rerun streams.
             patch_heat = rollout_to_patch_heatmap(rollout)
             heat = patch_heatmap_to_image(patch_heat, target_hw=image.shape[:2], clip_percentile=clip_percentile)
             log_attention_overlay(f"{prefix}/{cam_key}", image, heat)

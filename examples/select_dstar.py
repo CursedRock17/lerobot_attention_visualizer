@@ -42,11 +42,13 @@ from lerobot_attention_visualizer.eval.maps import MID_LAYERS, TEMPLATE, GENERIC
 MODEL_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
 SEEDS = {"global": 0, "v1_jitter": 101, "bootstrap": 0}  # v1_jitter as in validate_attention.py
 LAMBDAS = [0.1, 0.3, 1.0, 3.0]
+# Order matters: on a score tie the earlier candidate wins.
 CANDIDATES = [f"D_s(lam={l:g})" for l in LAMBDAS] + ["D_diff"]
 REFERENCES = ["C", "D (original)"]
 
 
 def candidate_maps(c: torch.Tensor, gen: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Reference and candidate maps built from one C map and one generic map G."""
     m = {"C": c, "D (original)": c / (gen + 1e-8)}
     for lam in LAMBDAS:
         m[f"D_s(lam={lam:g})"] = damped_relative(c, gen, lam)
@@ -55,6 +57,7 @@ def candidate_maps(c: torch.Tensor, gen: torch.Tensor) -> dict[str, torch.Tensor
 
 
 def main() -> None:
+    """Score every candidate on the dev data, pick D*, write the selection report."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--dev-csv", type=Path, required=True,
                     help="per_item.csv of the seed-0 (dev) eval_refcoco.py run")
@@ -72,6 +75,7 @@ def main() -> None:
     t0 = time.perf_counter()
 
     # ---- RefCOCO seed-0 (dev)
+    # Same items as the dev eval_refcoco.py run; score each map by pointing hit.
     items = load_items(args.dev_csv, args.limit)
     ref_rows = []
     for it in items:
@@ -83,6 +87,7 @@ def main() -> None:
         ref_rows.append(row)
 
     # ---- V1 synthetic (dev)
+    # One red square per image at a known cell; check whether each map peaks there.
     spec = val.v1_spec(SEEDS["v1_jitter"])
     if args.limit:
         spec = spec[: args.limit]
@@ -98,12 +103,14 @@ def main() -> None:
         v1_rows.append(row)
     elapsed = time.perf_counter() - t0
 
+    # Keep the per-item results so the choice can be audited later.
     for path, rows in [(out / "dev_refcoco_seed0_per_item.csv", ref_rows), (out / "dev_v1_per_trial.csv", v1_rows)]:
         with open(path, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0]))
             w.writeheader()
             w.writerows(rows)
 
+    # Mean + bootstrap CI per map; score = mean of RefCOCO hit and V1 exact hit.
     table = []
     for n in names:
         rc = g.bootstrap_ci([float(r[f"{n}|hit"]) for r in ref_rows], seed=SEEDS["bootstrap"])
@@ -112,6 +119,7 @@ def main() -> None:
         table.append({"map": n, "selectable": n in CANDIDATES, "refcoco_seed0_hit": rc, "v1_exact": ex,
                       "v1_within1": w1, "score": (rc[0] + ex[0]) / 2})
     best = max((t for t in table if t["selectable"]), key=lambda t: t["score"])  # first max wins ties
+    # Record the winner in a form eval/maps.py can rebuild (kind + lambda).
     chosen = {"name": best["map"]}
     if best["map"].startswith("D_s"):
         chosen.update({"kind": "damped_relative", "lam": float(best["map"].split("=")[1].rstrip(")"))})
@@ -119,8 +127,10 @@ def main() -> None:
         chosen.update({"kind": "diff", "lam": None})
 
     def pct(c):
+        """Format a (mean, lo, hi) CI as percentages."""
         return f"{c[0]:.1%} [{c[1]:.1%}, {c[2]:.1%}]"
 
+    # Markdown report (also printed) plus a JSON copy of the table and the choice.
     L = ["# D* selection on dev data", "",
          f"Run {stamp} · `{MODEL_ID}` on {viz.device} · dev = seed-0 RefCOCO sample ({len(ref_rows)} items, "
          f"`{args.dev_csv}`) + V1 synthetic images ({len(v1_rows)}, seed {SEEDS['v1_jitter']}) · the seed-1 "

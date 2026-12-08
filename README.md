@@ -4,9 +4,17 @@
 
 The course project (prompt-to-image attention in SmolVLM2-500M, the SmolVLA
 backbone, evaluated on RefCOCO with validation, noise, and verbal-vs-attention
-interventions) lives on this branch. Install steps, a one-image quick start
-(`examples/attend_image.py`), commands to reproduce every report table and
-figure, and expected runtimes are in **[docs/ENEE439N.md](docs/ENEE439N.md)**.
+interventions) lives on this branch. Install steps, a live phone-camera demo
+(`examples/live_demo.py`), a one-image command-line quick start
+(`examples/attend_image.py`), a one-command reproduction of every report table
+and figure (`scripts/reproduce.sh`), and expected runtimes are in
+**[docs/ENEE439N.md](docs/ENEE439N.md)**.
+
+```bash
+pip install -e ".[eval]"
+python examples/live_demo.py          # open the printed URL on your phone
+bash scripts/reproduce.sh             # rerun every experiment in the report
+```
 
 Policy interoperability in the palm of your hand. The intent of `lerobot_attention_visualizer` is to provide users with gradient heatmaps during inference of SmolVLM runs. These heatmaps directly correlate final attention between the text prompt and the image at hand to provide more ifnormation inside the black box of vision language models (VLMs) to better evaluate the extent of how well a policy is being deployed.
 

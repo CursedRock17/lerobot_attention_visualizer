@@ -66,16 +66,20 @@ INK, MUTED, GRID, SURFACE = "#0b0b0b", "#52514e", "#e4e3df", "#fcfcfb"
 
 
 def ci(values) -> list[float]:
+    """[mean, lo, hi] 95% bootstrap CI with the fixed bootstrap seed."""
     return list(g.bootstrap_ci(values, seed=SEEDS["bootstrap"]))
 
 
 def pct(c) -> str:
+    """Format a [mean, lo, hi] triple as 'mean% [lo%, hi%]'."""
     return f"{c[0]:.1%} [{c[1]:.1%}, {c[2]:.1%}]"
 
 
 def read_csv(path: Path) -> list[dict]:
+    """Read a CSV into dicts, turning "True"/"False" strings back into bools."""
     with open(path) as f:
         rows = list(csv.DictReader(f))
+    # Other columns stay strings; callers convert numbers themselves.
     for r in rows:
         for k, v in r.items():
             if v in ("True", "False"):
@@ -84,6 +88,7 @@ def read_csv(path: Path) -> list[dict]:
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
+    """Write dict rows to CSV; the header comes from the first row's keys."""
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
@@ -94,14 +99,18 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 # 1. Re-scoring the 9-region task
 # ---------------------------------------------------------------------------
 def rescore(interv: list[dict], items: dict[int, dict]) -> tuple[list[dict], dict]:
+    """Score every Part C answer/readout under the box-center and box-intersect rules."""
+    # Baseline: the most frequent parsed verbal answer in each condition.
     mode = {c: Counter(r["verbal_parsed"] for r in interv if r["condition"] == c and r["verbal_parsed"]).most_common(1)[0][0]
             for c in CONDS}
     rows = []
     for r in interv:
+        # Recompute the truth from the dataset box and check it matches the stored run.
         it = items[int(r["idx"])]
         hw, box = it["image"].shape[:2], it["bbox"]
         gt = vb.box_region(box, hw)
         assert gt == r["gt_region"], f"ground-truth region mismatch for idx {r['idx']}"
+        # The region each method named; an unparseable verbal answer is None (wrong under both rules).
         named = {"verbal": r["verbal_parsed"] or None, "Dstar": r["Dstar_region"], "D": r["D_region"],
                  "C": r["C_region"], "always_center": "center", "always_mode_verbal": mode[r["condition"]]}
         out = {"idx": r["idx"], "condition": r["condition"], "gt_region": gt,
@@ -115,6 +124,7 @@ def rescore(interv: list[dict], items: dict[int, dict]) -> tuple[list[dict], dic
                        ("C", "C_readout_correct"), ("always_center", "always_center_correct")]:
             assert out[f"{m}_center_rule"] == r[col], f"stored {col} disagrees for idx {r['idx']} {r['condition']}"
         rows.append(out)
+    # Per condition: accuracy CIs under both rules, and paired McNemar tests of the maps vs baselines.
     res = {}
     for c in CONDS:
         rs = [x for x in rows if x["condition"] == c]
@@ -134,19 +144,24 @@ def rescore(interv: list[dict], items: dict[int, dict]) -> tuple[list[dict], dic
 # 2. Prompt ablations (model)
 # ---------------------------------------------------------------------------
 def ablation(items: list[dict], interv_clean: dict[int, dict]) -> tuple[list[dict], dict, dict]:
+    """Ask the reversed-order 9-region prompt and the binary left/right prompt on clean images."""
+    # Model import kept local: only this section needs the GPU.
     from lerobot_attention_visualizer import SmolVLMAttention
 
     viz = SmolVLMAttention(MODEL_ID)
     rows, t_gen = [], []
     for it in items:
         hw, box = it["image"].shape[:2], it["bbox"]
+        # The original-order answer and the D / D* peaks are reused from the clean Part C run.
         orig = interv_clean[it["idx"]]
+        # Two generate() calls; record the mean time per call.
         t = time.perf_counter()
         rev_raw = vb.generate_answer(viz, it["image"], vb.VERBAL_TEMPLATE_REVERSED.format(phrase=it["phrase"]), MAX_NEW_TOKENS)
         bin_raw = vb.generate_answer(viz, it["image"], vb.BINARY_TEMPLATE.format(phrase=it["phrase"]), MAX_NEW_TOKENS)
         t_gen.append((time.perf_counter() - t) / 2)
         rev = vb.parse_region(rev_raw)
         side = vb.parse_left_right(bin_raw)
+        # Binary truth = half holding the box center; map side = half holding the peak cell's center.
         cx = box[0] + box[2] / 2
         gt_side = vb.half_of_x(cx, hw[1])
         d_r, d_c = (int(v) for v in orig["D_peak"].split(","))
@@ -163,6 +178,7 @@ def ablation(items: list[dict], interv_clean: dict[int, dict]) -> tuple[list[dic
                      "gt_side": gt_side, "binary_raw": bin_raw, "binary_parsed": side or "",
                      "binary_correct": side == gt_side, "D_side": d_side, "D_binary_correct": d_side == gt_side,
                      "Dstar_side": s_side, "Dstar_binary_correct": s_side == gt_side})
+    # Summary: 9-region accuracy (orig vs reversed order) and binary accuracy vs the majority class.
     n = len(rows)
     left_share = sum(r["gt_side"] == "left" for r in rows) / n
     res = {
@@ -183,6 +199,7 @@ def ablation(items: list[dict], interv_clean: dict[int, dict]) -> tuple[list[dic
         "binary_mcnemar": {},
         "generate_ms_mean": float(np.mean(t_gen) * 1e3),
     }
+    # Paired tests: map readout vs verbal on the binary task, reversed vs original order on 9 regions.
     for a in ["D", "Dstar"]:
         bw, cw, p = g.mcnemar_exact([r[f"{a}_binary_correct"] for r in rows], [r["binary_correct"] for r in rows])
         res["binary_mcnemar"][a] = {"map_only": bw, "verbal_only": cw, "p": p}
@@ -197,10 +214,13 @@ def ablation(items: list[dict], interv_clean: dict[int, dict]) -> tuple[list[dic
 # 3. Trend test
 # ---------------------------------------------------------------------------
 def trend(noise: list[dict], partb: list[dict]) -> dict:
+    """Cochran-Armitage test: does clean pointing hit change with the number of same-category instances?"""
+    # Item -> same-category bin ("2", "3-4", "5+"); only clean images are used.
     bins = {int(r["idx"]): r["bin"] for r in partb}
     clean = [r for r in noise if r["condition"] == "clean"]
     out = {"bin_counts": dict(Counter(bins.values()))}
     for v in ["D", "Dstar", "C", "center"]:
+        # Hits and totals per bin, with ordered scores 0, 1, 2 for the three bins.
         succ = [sum(r[f"{v}_hit"] for r in clean if bins[int(r["idx"])] == b) for b in BIN_ORDER]
         tot = [sum(1 for r in clean if bins[int(r["idx"])] == b) for b in BIN_ORDER]
         ca = g.cochran_armitage(succ, tot, scores=[0, 1, 2])
@@ -213,6 +233,8 @@ def trend(noise: list[dict], partb: list[dict]) -> dict:
 # 4. Occlusion vs other same-category instances
 # ---------------------------------------------------------------------------
 def occlusion_check(noise: list[dict], partb: list[dict], items: dict[int, dict], ann_path: Path):
+    """Split occluded pointing hits by whether the occluders covered another same-category instance."""
+    # Keep only the COCO annotations of our images; the full file is large, so drop it right after.
     coco = json.loads(ann_path.read_text())
     need = {int(r["image_id"]) for r in partb}
     by_image = defaultdict(list)
@@ -226,14 +248,20 @@ def occlusion_check(noise: list[dict], partb: list[dict], items: dict[int, dict]
     for cond in ["occlusion_25", "occlusion_40"]:
         frac = PERTURB[cond][1]
         for idx, it in items.items():
+            # Only items the noise run scored (all of them, unless it ran with --limit).
+            if (idx, cond) not in by_key:
+                continue
+            # Regenerate the run's occluder mask (same seed) and check its coverage matches the stored value.
             hw, box = it["image"].shape[:2], it["bbox"]
             mask = occlusion_mask(hw, box, frac, SEEDS["perturb_item_base"] + idx)
             stored = by_key[(idx, cond)]
             assert abs(mask.mean() - float(stored["occlusion_achieved"])) < 1e-9, f"mask mismatch idx {idx} {cond}"
+            # Target = COCO annotation best matching the RefCOCO box; others = same category, non-crowd.
             anns = by_image[int(pb[idx]["image_id"])]
             target = max(anns, key=lambda a: _iou(a["bbox"], box))
             others = [a for a in anns if a["category_id"] == target["category_id"] and a is not target
                       and not a["iscrowd"]]
+            # Fraction of each other instance's box (rounded outward, clipped) that the mask covers.
             covered = []
             for a in others:
                 x, y, w, h = a["bbox"]
@@ -248,6 +276,7 @@ def occlusion_check(noise: list[dict], partb: list[dict], items: dict[int, dict]
                          "covered_half_of_some_other": any(c >= 0.5 for c in covered),
                          "D_hit_clean": clean["D_hit"], "D_hit_occluded": stored["D_hit"],
                          "Dstar_hit_clean": clean["Dstar_hit"], "Dstar_hit_occluded": stored["Dstar_hit"]})
+    # For each split, McNemar of occluded vs clean hit: gained = hit only when occluded, lost = the reverse.
     res = {}
     for cond in ["occlusion_25", "occlusion_40"]:
         for split in ["covered_any_other", "covered_half_of_some_other"]:
@@ -268,6 +297,7 @@ def occlusion_check(noise: list[dict], partb: list[dict], items: dict[int, dict]
 
 
 def _iou(a, b) -> float:
+    """Intersection over union of two (x, y, w, h) boxes."""
     iw = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
     ih = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
     inter = iw * ih
@@ -279,6 +309,7 @@ def _iou(a, b) -> float:
 # 5. Figures
 # ---------------------------------------------------------------------------
 def _style(ax):
+    """Shared axis look: light y grid, no top/right spines, muted ticks."""
     ax.set_facecolor(SURFACE)
     ax.grid(axis="y", color=GRID, lw=0.8, ls="-")
     ax.set_axisbelow(True)
@@ -290,6 +321,8 @@ def _style(ax):
 
 
 def figure_bars(res: dict, path: Path) -> None:
+    """Grouped bars of 9-region accuracy (box-intersect rule) per condition, with CIs; PNG + PDF."""
+    # Headless backend: this runs on a server without a display.
     import matplotlib
 
     matplotlib.use("Agg")
@@ -324,6 +357,8 @@ def figure_bars(res: dict, path: Path) -> None:
 
 
 def figure_partb(tr: dict, path: Path) -> None:
+    """Pointing hit vs same-category bin, one line per map with CI band and trend p; PNG + PDF."""
+    # Headless backend: this runs on a server without a display.
     import matplotlib
 
     matplotlib.use("Agg")
@@ -343,12 +378,14 @@ def figure_partb(tr: dict, path: Path) -> None:
         ax.plot(xs, mid, color=COLORS[v], lw=1.6, marker=markers[v], ms=4, mec=SURFACE, mew=0.8,
                 label=f"{labels[v]} (trend p={tr[v]['p']:.2g})", zorder=3)
         ends[v] = mid[-1]
+    # End-of-line labels, pushed up so they stay at least 6.5 percentage points apart.
     placed, gap = {}, 6.5
     for v in sorted(ends, key=ends.get):
         y = ends[v] if not placed else max(ends[v], max(placed.values()) + gap)
         placed[v] = y
     for v, y in placed.items():
         ax.text(xs[-1] + 0.08, y, f"{labels[v]} {ends[v]:.0f}%", va="center", fontsize=6.3, color=INK)
+    # Bin sizes are the same for every map, so take them from D; extra x room for the end labels.
     n = [tr["D"]["totals"][i] for i in range(len(BIN_ORDER))]
     ax.set_xticks(xs, [f"{b}\n(n={k})" for b, k in zip(BIN_ORDER, n)], color=INK)
     ax.set_xlim(-0.15, len(BIN_ORDER) - 1 + 0.75)
@@ -368,6 +405,7 @@ def figure_partb(tr: dict, path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 def main() -> None:
+    """Run the four follow-up analyses, draw the two figures and write summary.md / summary.json."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--intervention", type=Path, required=True, help="per_item.csv of the eval_verbal.py run")
     ap.add_argument("--noise", type=Path, required=True, help="per_item.csv of the eval_noise.py run")
@@ -381,6 +419,7 @@ def main() -> None:
     torch.manual_seed(SEEDS["global"])
     np.random.seed(SEEDS["global"])
 
+    # Timestamped output dir with the inputs and settings saved next to the results.
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.out / stamp
     (out / "figures").mkdir(parents=True, exist_ok=True)
@@ -391,6 +430,7 @@ def main() -> None:
               "decoding": {"do_sample": False, "max_new_tokens": MAX_NEW_TOKENS}}
     (out / "run_config.json").write_text(json.dumps(config, indent=2))
 
+    # Held-out items (images + dataset boxes) and the stored per-item results of earlier runs.
     item_list = load_items(args.heldout_csv)
     items = {it["idx"]: it for it in item_list}
     interv, noise, partb = read_csv(args.intervention), read_csv(args.noise), read_csv(args.partb)
@@ -503,6 +543,7 @@ def main() -> None:
     (out / "summary.md").write_text("\n".join(L) + "\n")
 
     def _clean(o):
+        """Recursively turn Counters into plain dicts so json.dumps writes them as objects."""
         if isinstance(o, Counter):
             return dict(o)
         if isinstance(o, dict):

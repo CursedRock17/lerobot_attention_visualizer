@@ -11,7 +11,7 @@ Useful for:
 
 Usage
 -----
-Edit the four constants at the top, then:
+Edit the constants at the top, then:
     conda activate lav
     python examples/visualize_smolvla_dataset.py
 
@@ -63,9 +63,8 @@ device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 # Load one episode so the download is small.
 dataset = LeRobotDataset(DATASET_REPO_ID, episodes=[EPISODE_IDX])
 
-# Derive the episode length.
-# dataset.meta.episodes is a HF datasets.Dataset; column-indexed with bare Python ints.
-# Because we loaded with episodes=[EPISODE_IDX], frame indices are 0-based local indices.
+# Only one episode is loaded, so its length is len(dataset) and frame indices
+# run 0..episode_len-1 locally.
 episode_len = len(dataset)
 print(f"Episode {EPISODE_IDX}: {episode_len} frames at {dataset.fps} Hz")
 
@@ -101,6 +100,7 @@ policy.config.input_features = {
 
 policy.to(device).eval()
 
+# Normalization stats come from the pretrained policy, not the dataset; postprocessor unused.
 preprocessor, _ = make_pre_post_processors(
     policy_cfg=policy.config,
     pretrained_path=POLICY_PATH,
@@ -111,8 +111,10 @@ preprocessor, _ = make_pre_post_processors(
 init_rerun(session_name="smolvla_dataset_attention")
 
 viz = SmolVLAAttention(policy, last_layer_only=LAST_LAYER_ONLY)
+# Target seconds per frame; 0 means no pacing.
 interval = (1.0 / PLAYBACK_FPS) if PLAYBACK_FPS else 0.0
 
+# The context manager installs the attention hooks for the loop and removes them after.
 with viz:
     for frame_idx in range(episode_len):
         t0 = time.perf_counter()
@@ -142,13 +144,15 @@ with viz:
         with torch.inference_mode():
             policy.predict_action_chunk(batch)
 
-        # drain_rollouts() + rr.log() happen here, outside the timed window.
+        # drain_rollouts() + rr.log() happen here, after the forward pass
+        # (the rollout compute was deferred out of embed_image).
         viz.log_overlay(obs, clip_percentile=CLIP_PERCENTILE)
 
         step = frame_idx + 1
         if step % 10 == 0:
             print(f"  frame {step}/{episode_len}")
 
+        # Sleep off whatever is left of this frame's interval to hold PLAYBACK_FPS.
         elapsed = time.perf_counter() - t0
         time.sleep(max(0.0, interval - elapsed))
 

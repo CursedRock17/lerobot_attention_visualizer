@@ -1,4 +1,8 @@
-"""Heatmap math + rerun logging for attention-rollout overlays."""
+"""Turn patch-grid attention into image-sized heatmaps and log them to rerun.
+
+Shared by the SmolVLA vision-encoder rollout (policies/smolvlm.py) and the
+SmolVLM prompt->image 8x8 map (policies/smolvlm_new.py, eval/validation.py).
+"""
 
 from __future__ import annotations
 
@@ -14,9 +18,8 @@ def rollout_to_patch_heatmap(rollout: torch.Tensor) -> torch.Tensor:
     """Reduce a (seq, seq) rollout into a (patch_grid_h, patch_grid_w) heatmap.
 
     SigLIP / Idefics3 vision tokens are a flat sequence of patches with no CLS
-    token. We therefore summarize per-patch importance as the total attention
-    flowing OUT of each patch (row-sum over the rollout). This is the standard
-    trick when the encoder has no class token to query against.
+    token to query against, so per-patch importance is the mean attention each
+    patch RECEIVES from all patches (column-mean over the rollout).
     """
     if rollout.ndim == 3:
         # Strip batch dim — we only ever pass batch size 1 through the policy.
@@ -46,7 +49,9 @@ def patch_heatmap_to_image(
     normalizing. SigLIP's learned positional embeddings create consistent hot
     spots at edge patches; capping at the 95th percentile suppresses those
     structural artifacts so semantic content (e.g. the object being grasped)
-    fills the color scale instead.
+    fills the color scale instead. For the SmolVLM 8x8 maps it likewise keeps
+    a single sink cell from flattening the rest. Min-max scaling discards the
+    raw attention scale, so compare raw maps, not overlays, across images.
     """
     # Add batch + channel dims for torch interpolate.
     h = heatmap.float()[None, None]  # (1, 1, H, W)
@@ -73,6 +78,7 @@ def log_attention_overlay(
     `image`   HWC uint8 in [0, 255]
     `heatmap` HW    float in [0, 1]
     """
+    # Fail loudly on a mis-sized heatmap instead of logging a broken blend.
     assert image.dtype == np.uint8
     assert heatmap.shape == image.shape[:2]
 
@@ -83,7 +89,7 @@ def log_attention_overlay(
     b = np.clip(heatmap * 3.0 - 2.0, 0, 1)
     heat_rgb = (np.stack([r, g, b], axis=-1) * 255).astype(np.uint8)
 
-    # 50/50 blend of image and heatmap so both are visible at once.
+    # Alpha blend (50/50 by default) so image and heatmap are visible at once.
     blended = ((1 - alpha) * image + alpha * heat_rgb).astype(np.uint8)
 
     # Three rerun streams: raw, heatmap, blended overlay.

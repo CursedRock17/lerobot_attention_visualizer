@@ -26,6 +26,7 @@ PROMPT = "Where is the red square?"
 
 
 def load_image(path: str | None) -> np.ndarray:
+    """HWC uint8 RGB image from `path`, or a synthetic test image if path is None."""
     # No path: 480x640 white canvas with a red 120x160 square at the top left.
     if path is None:
         img = np.full((480, 640, 3), 255, np.uint8)
@@ -38,6 +39,7 @@ def load_image(path: str | None) -> np.ndarray:
 
 
 def main() -> None:
+    """Run the model once, log overlays to rerun and print per-layer diagnostics."""
     image = load_image(IMAGE_PATH)
 
     # One forward pass over (image, prompt) captures all decoder attention.

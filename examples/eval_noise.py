@@ -43,6 +43,7 @@ from lerobot_attention_visualizer.eval.maps import GENERIC_PROMPT, MID_LAYERS, T
 from lerobot_attention_visualizer.eval.perturb import CONDITIONS, apply_condition
 
 MODEL_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+# Per-item seeds are base + item idx, so every condition sees the same noise field / random map.
 SEEDS = {"global": 0, "perturb_item_base": 1000, "random_map_item_base": 5000, "bootstrap": 0}
 VARIANTS = ["A", "C", "D", "Dstar", "center", "random"]
 PLOT_VARIANTS = ["A", "C", "D", "Dstar", "center"]
@@ -55,25 +56,31 @@ MARKERS = {"A": "o", "C": "s", "D": "^", "Dstar": "D", "center": "v"}
 LABELS = {"A": "A (all tokens, all layers)", "C": "C (phrase, layers 8-23)",
           "D": "D (C / generic)", "Dstar": "D* (C/sum C - G/sum G)", "center": "center prior"}
 SHORT = {"A": "A", "C": "C", "D": "D", "Dstar": "D*", "center": "center"}
+# Perturbation kind -> (plot title, x-axis label); one plot per kind.
 TYPES = {"noise": ("Gaussian pixel noise", "sigma on [0,1] pixels"),
          "blur": ("Gaussian blur", "sigma (px at 512x512)"),
          "occlusion": ("Occlusion clutter (outside target box)", "% of image area covered")}
+# Part B clutter bins: (label, min count, max count), inclusive.
 BINS = [("1", 1, 1), ("2", 2, 2), ("3-4", 3, 4), ("5+", 5, 10**9)]
 
 
 def ci(values) -> list[float]:
+    """[mean, lo, hi] bootstrap 95% CI with the fixed bootstrap seed."""
     return list(g.bootstrap_ci(values, seed=SEEDS["bootstrap"]))
 
 
 def pct(c) -> str:
+    """Format a CI as percentages."""
     return f"{c[0]:.1%} [{c[1]:.1%}, {c[2]:.1%}]"
 
 
 def num(c) -> str:
+    """Format a CI as plain numbers, 3 decimals."""
     return f"{c[0]:.3f} [{c[1]:.3f}, {c[2]:.3f}]"
 
 
 def seed_everything(seed: int) -> None:
+    """Seed Python, NumPy and torch (CPU and CUDA) RNGs."""
     import random
 
     random.seed(seed)
@@ -86,6 +93,7 @@ def seed_everything(seed: int) -> None:
 # Part B: same-category instance counts from COCO annotations
 # ---------------------------------------------------------------------------
 def _iou(a, b) -> float:
+    """Intersection over union of two (x, y, w, h) boxes."""
     ax0, ay0, ax1, ay1 = a[0], a[1], a[0] + a[2], a[1] + a[3]
     bx0, by0, bx1, by1 = b[0], b[1], b[0] + b[2], b[1] + b[3]
     iw, ih = max(0.0, min(ax1, bx1) - max(ax0, bx0)), max(0.0, min(ay1, by1) - max(ay0, by0))
@@ -99,6 +107,8 @@ def same_category_counts(items: list[dict], ann_path: Path) -> list[dict]:
     print(f"loading {ann_path} ...")
     coco = json.loads(ann_path.read_text())
     cats = {c["id"]: c["name"] for c in coco["categories"]}
+    # Keep only annotations of our images (id from COCO_train2014_<id>_<k>.jpg),
+    # then free the large JSON.
     needed = {int(it["file_name"].split("_")[2]) for it in items}
     by_image = defaultdict(list)
     for a in coco["annotations"]:
@@ -109,12 +119,16 @@ def same_category_counts(items: list[dict], ann_path: Path) -> list[dict]:
     for it in items:
         image_id = int(it["file_name"].split("_")[2])
         anns = by_image.get(image_id, [])
+        # The target is the annotation whose box best overlaps the RefCOCO box;
+        # below IoU 0.9 the match is not trusted and the item gets no bin.
         best = max(anns, key=lambda a: _iou(a["bbox"], it["bbox"]), default=None)
         iou = _iou(best["bbox"], it["bbox"]) if best else 0.0
         if best is None or iou < 0.9:
             out.append({"idx": it["idx"], "image_id": image_id, "match_iou": round(iou, 3),
                         "category": "", "same_category_count": "", "crowd_same_category": "", "bin": ""})
             continue
+        # Count non-crowd instances of the target's category, target included;
+        # crowd regions are recorded separately since they hold an unknown number.
         same = [a for a in anns if a["category_id"] == best["category_id"]]
         n = sum(not a["iscrowd"] for a in same)
         b = next(name for name, lo, hi in BINS if lo <= n <= hi)
@@ -128,11 +142,13 @@ def same_category_counts(items: list[dict], ann_path: Path) -> list[dict]:
 # Plots
 # ---------------------------------------------------------------------------
 def line_plot(kind: str, summary: dict, path: Path) -> None:
+    """Pointing hit vs level for one perturbation kind, one line + CI band per map."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    # x = level of each condition of this kind, clean at 0; occlusion shown in %.
     title, xlabel = TYPES[kind]
     conds = ["clean"] + [c for c, (k, _) in CONDITIONS.items() if k == kind]
     xs = [0.0] + [CONDITIONS[c][1] * (100 if kind == "occlusion" else 1) for c in conds[1:]]
@@ -140,6 +156,7 @@ def line_plot(kind: str, summary: dict, path: Path) -> None:
     fig, ax = plt.subplots(figsize=(7.2, 4.8), dpi=150)
     fig.patch.set_facecolor(surface)
     ax.set_facecolor(surface)
+    # One line per map with a faint 95% CI band; remember the last y for its label.
     ends = {}
     for v in PLOT_VARIANTS:
         ys = [summary[c][v]["hit"] for c in conds]
@@ -161,6 +178,7 @@ def line_plot(kind: str, summary: dict, path: Path) -> None:
     for v, y in placed.items():
         ax.plot([xs[-1], x_lab], [ends[v], y], color=grid if abs(y - ends[v]) > 0.5 else surface, lw=1, zorder=1)
         ax.text(x_lab, y, f" {SHORT[v]}  {ends[v]:.0f}%", va="center", fontsize=9, color=ink)
+    # Axes styling: extra right margin for the end labels, legend below the plot.
     ax.set_xticks(xs, ["clean"] + [f"{x:g}" for x in xs[1:]])
     ax.set_xlim(xs[0] - 0.03 * xs[-1], xs[-1] * 1.22)
     ax.set_ylim(0, ymax)
@@ -193,6 +211,7 @@ def conditions_example(item: dict, path: Path) -> None:
         ImageDraw.Draw(im).rectangle([x, y, x + w, y + h], outline=(0, 255, 0), width=3)
         im = im.resize((256, round(im.height * 256 / im.width)))
         tiles.append((c, im))
+    # 5 x 2 grid of 256 px tiles, each with a 16 px title strip.
     th = max(t.height for _, t in tiles) + 16
     sheet = Image.new("RGB", (256 * 5, th * 2), "white")
     d = ImageDraw.Draw(sheet)
@@ -205,6 +224,7 @@ def conditions_example(item: dict, path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 def main() -> None:
+    """Run Part A over every item x condition, then Part B on the clean rows; write the report."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--heldout-csv", type=Path, required=True,
                     help="per_item.csv of the seed-1 held-out eval_refcoco.py run (read only)")
@@ -219,6 +239,7 @@ def main() -> None:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out = args.out / stamp
     (out / "plots").mkdir(parents=True, exist_ok=True)
+    # Save the full setup before running so a crashed run is still documented.
     config = {"timestamp": stamp, "model": MODEL_ID, "image_splitting": False,
               "mid_layers": [MID_LAYERS[0], MID_LAYERS[-1]], "template": TEMPLATE,
               "generic_prompt": GENERIC_PROMPT, "seeds": SEEDS,
@@ -235,14 +256,17 @@ def main() -> None:
     viz = SmolVLMAttention(MODEL_ID)
 
     # ---- Part A
+    # Rows are written as they come so a crash still leaves partial results.
     records = []
     t0 = time.perf_counter()
     with open(out / "per_item.csv", "w", newline="") as f:
         writer = None
         for n_done, it in enumerate(items, 1):
             hw = it["image"].shape[:2]
+            # One random map per item, reused across conditions so its score is a fixed reference.
             rand_map = g.random_baseline(np.random.default_rng(SEEDS["random_map_item_base"] + it["idx"]))
             for cond in CONDITIONS:
+                # Perturb, recompute every map (two forwards), score against the unchanged box.
                 img, info = apply_condition(it["image"], cond, it["bbox"], SEEDS["perturb_item_base"] + it["idx"])
                 maps, minfo = compute_maps(viz, img, it["phrase"])
                 maps = {"A": maps["A"], "C": maps["C"], "D": maps["D"], "Dstar": maps["Dstar"],
@@ -266,6 +290,7 @@ def main() -> None:
                 print(f"  {n_done}/{len(items)} items  {el:.0f}s", flush=True)
     elapsed_a = time.perf_counter() - t0
 
+    # Per condition: CIs for every map; for occlusion also how much area was really covered.
     by_cond = defaultdict(list)
     for r in records:
         by_cond[r["condition"]].append(r)
@@ -279,6 +304,7 @@ def main() -> None:
             ach = [r["occlusion_achieved"] for r in rs]
             summary[cond]["occlusion_achieved_mean"] = float(np.mean(ach))
             summary[cond]["occlusion_short_by_gt_2pts"] = int(sum(a < CONDITIONS[cond][1] - 0.02 for a in ach))
+    # Paired test per level: same items clean vs perturbed, for D and D*.
     mcnemar = {}
     for v in ["D", "Dstar"]:
         clean_v = {r["idx"]: r[f"{v}_hit"] for r in by_cond["clean"]}
@@ -298,6 +324,7 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(counts[0]))
         w.writeheader()
         w.writerows(counts)
+    # Part B reuses the clean Part A hits; no extra forward passes.
     clean = {r["idx"]: r for r in by_cond["clean"]}
     part_b = {}
     for name, _, _ in BINS:
@@ -307,6 +334,7 @@ def main() -> None:
     unmatched = sum(c["bin"] == "" for c in counts)
 
     # ---- report
+    # summary.md: Part A tables, McNemar table, plots, then the Part B table.
     L = ["# Noise sweep (Part A) and same-category clutter (Part B)", "",
          f"Run {stamp} · `{MODEL_ID}` on {viz.device} · no image splitting · middle layers "
          f"{MID_LAYERS[0]}-{MID_LAYERS[-1]} · maps from `eval/maps.py` · test set = seed-1 held-out RefCOCO "

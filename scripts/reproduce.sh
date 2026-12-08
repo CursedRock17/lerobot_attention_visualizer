@@ -7,7 +7,7 @@
 #
 # Usage (from the repo root, with the conda env active):
 #   bash scripts/reproduce.sh                      # full run, ~1 h on a DGX Spark (GB10)
-#   QUICK=1 bash scripts/reproduce.sh              # a few items per step (~10 min), checks the wiring only
+#   QUICK=1 bash scripts/reproduce.sh              # a few items per step (~6 min), checks the wiring only
 #   ROOT=/tmp/repro bash scripts/reproduce.sh      # write somewhere other than outputs/
 #   OOD_IMAGE=path/IMG_9421.HEIC bash scripts/reproduce.sh   # also run the photo demo (step 10)
 #
@@ -21,9 +21,9 @@ COCO_ANN=${COCO_ANN:-$HOME/.cache/lav_coco/annotations/instances_train2014.json}
 
 # QUICK mode: tiny item counts. Numbers are meaningless; it only proves the chain runs.
 if [[ $QUICK == 1 ]]; then
-  REFCOCO_N=(--per-split 5 --dev 2); LIMIT=(--limit 3)
+  REFCOCO_N=(--per-split 5 --dev 2); LIMIT=(--limit 3); ABLATION_N=(--ablation-n 3)
 else
-  REFCOCO_N=(); LIMIT=()
+  REFCOCO_N=(); LIMIT=(); ABLATION_N=()
 fi
 
 step() { echo; echo "=== [$(date +%H:%M:%S)] $*"; }
@@ -68,7 +68,7 @@ VERB=$(newest intervention_1)
 step "8  Follow-up re-scoring, prompt ablations, trend test"
 python examples/followup_analysis.py --intervention "$VERB/per_item.csv" --noise "$NOISE/per_item.csv" \
   --partb "$NOISE/part_b_per_item.csv" --heldout-csv "$TEST/per_item.csv" --coco-ann "$COCO_ANN" \
-  --out "$ROOT/followup_1"
+  "${ABLATION_N[@]}" --out "$ROOT/followup_1"
 
 step "9  Binary left/right intervention (all held-out items x 6 conditions)"
 python examples/eval_binary.py --heldout-csv "$TEST/per_item.csv" --noise-csv "$NOISE/per_item.csv" \
