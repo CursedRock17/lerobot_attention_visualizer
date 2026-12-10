@@ -1,6 +1,5 @@
 from importlib.metadata import PackageNotFoundError, version
 
-from .policies.smolvlm import SmolVLAAttention, VisionAttentionCapture
 from .policies.smolvlm_new import SmolVLMAttention
 from .visualizer.overlay import (
     log_attention_overlay,
@@ -15,9 +14,7 @@ except PackageNotFoundError:
     __version__ = "0.0.0+unknown"
 
 __all__ = [
-    "SmolVLAAttention",
     "SmolVLMAttention",
-    "VisionAttentionCapture",
     "__version__",
     "log_attention_overlay",
     "patch_heatmap_to_image",

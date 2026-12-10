@@ -1,7 +1,7 @@
 """Turn patch-grid attention into image-sized heatmaps and log them to rerun.
 
-Shared by the SmolVLA vision-encoder rollout (policies/smolvlm.py) and the
-SmolVLM prompt->image 8x8 map (policies/smolvlm_new.py, eval/validation.py).
+Used by the SmolVLM prompt->image 8x8 map (policies/smolvlm_new.py,
+eval/validation.py).
 """
 
 from __future__ import annotations

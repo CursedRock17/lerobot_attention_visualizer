@@ -21,9 +21,6 @@ Policy interoperability in the palm of your hand. The intent of `lerobot_attenti
 Attention is overlayed onto the image during inference and can be done in real time deployment of VLMs to more factually debug these policy deployments.
 
 
-**SmolVLM**: Attention rollout across SigLIP ViT layers, replayed from a
-recorded dataset (no hardware required).
-
 **SmolVLM prompt→image attention** on a static image (`examples/visualize_smolvlm_image.py`):
 
 ```python
@@ -50,21 +47,12 @@ conda create -n lav python=3.12 -y
 conda activate lav
 ```
 
-### PyPI
-
-The quickest route — no git clone required
+### From source
 
 ```bash
-pip install 'lerobot-attention-visualizer[smolvla]'     # + SmolVLA
+pip install -e ".[eval]"     # SmolVLM2-500M + the ENEE439N experiments
+pip install -e ".[eval,dev]" # + pytest
 ```
-
-Both routes below install the same extras. Pick the ones matching the
-policies you intend to visualize, plus any robot/camera extras for real
-hardware:
-
-| Use case               | Extra              |
-| ---------------------- | ------------------ |
-| SmolVLA                | `smolvla`          |
 
 
 
@@ -73,11 +61,14 @@ hardware:
 ```
 src/lerobot_attention_visualizer/
 ├── visualizer/         # shared heatmap math + rerun streams
-└── policies/           # per-policy adapters (smolvla, pi0, act)
+├── eval/               # ENEE439N grounding / validation / verbal maps
+└── policies/           # SmolVLMAttention (prompt->image attention)
 
 examples/
-├── visualize_smolvla_dataset.py  # SmolVLA offline replay from LeRobotDataset
+├── visualize_smolvlm_image.py  # one static image -> rerun heatmaps
+├── attend_image.py             # one-image command-line quick start
+├── live_demo.py                # live phone/browser demo
 
-docs/                   # tutorials (custom policies, etc.)
+docs/                   # ENEE439N.md reproduction guide
 docs/resources/         # demo videos and screenshots
 ```
