@@ -1,3 +1,18 @@
+"""Prompt-to-image attention for SmolVLM2-500M at inference time.
+
+SmolVLMAttention runs the model once on (image, prompt) with eager attention
+and no image splitting, so the image becomes 64 tokens on an 8x8 grid. It
+keeps every decoder layer's attention and turns the prompt-token -> image-token
+part of it into 8x8 heatmaps, which can be logged to rerun as overlays.
+
+Typical usage:
+
+    viz = SmolVLMAttention()
+    viz.run(image, "Where is the red square?")
+    heat = viz.heatmap(layer=14)
+    viz.log_overlay(image, layer=14)
+"""
+
 from __future__ import annotations
 
 import lerobot
@@ -20,15 +35,25 @@ def prompt_image_heatmap(
     token: int | None = None,
     rollout: bool = False,
 ) -> torch.Tensor:
-    """Reduce decoder attention (L, H, T, T) to an 8x8 prompt->image heatmap.
-
-    rows: prompt-token positions (queries). cols: the 64 image-token positions
-    (keys). Returns float32 (8, 8), row-major like the pixel-shuffled grid.
+    """Reduces decoder attention to an 8x8 prompt->image heatmap.
 
     The values are raw attention shares, so heat.sum() is the fraction of
     prompt attention that lands on the image. Check it before trusting a
     normalized overlay. With rollout=True on SmolVLM almost all mass drains
-    into the <|im_start|> sink (image share ~1e-7), and `layer` is ignored.
+    into the <|im_start|> sink (image share ~1e-7).
+
+    Args:
+        attn: Decoder attention for every layer, shape (L, H, T, T).
+        rows: Prompt-token positions (the queries).
+        cols: The 64 image-token positions (the keys).
+        layer: Layer to read; None averages all layers. Ignored with rollout.
+        token: Index into rows (negatives count from the end); None averages
+            all prompt tokens.
+        rollout: Chain all layers with attention rollout instead of reading
+            one layer or the layer mean.
+
+    Returns:
+        A float32 (8, 8) tensor, row-major like the pixel-shuffled image grid.
     """
     # Average heads first; every option below works on (L, T, T).
     a = attn.float().mean(dim=1)
@@ -56,13 +81,19 @@ def prompt_image_heatmap(
 
 
 class SmolVLMAttention:
-    """Run SmolVLM on (image, prompt) and expose prompt->image attention.
+    """SmolVLM2-500M with access to its prompt->image attention.
 
-    Usage:
-        viz = SmolVLMAttention()
-        viz.run(image, "Where is the red square?")   # HWC uint8 RGB
-        heat = viz.heatmap()                          # (8, 8)
-        viz.log_overlay(image)                        # rerun streams
+    Call run() once per (image, prompt); heatmap(), tokens() and
+    log_overlay() then read from that run.
+
+    Attributes:
+        device: Torch device the model runs on, e.g. "cuda" or "cpu".
+        processor: Hugging Face processor (tokenizer + image processor).
+        model: The SmolVLM model, loaded with eager attention.
+        attn: Set by run(). Float32 attention on the CPU, shape (L, H, T, T).
+        input_ids: Set by run(). Token ids of the full chat prompt, shape (T,).
+        image_cols: Set by run(). Positions of the 64 image tokens.
+        prompt_rows: Set by run(). Positions of the user's prompt tokens.
     """
 
     def __init__(
@@ -70,6 +101,14 @@ class SmolVLMAttention:
         model_id: str = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
         device: str | None = None,
     ) -> None:
+        """Loads the processor and model.
+
+        Args:
+            model_id: Hugging Face Hub id of a SmolVLM checkpoint whose images
+                become 64 tokens (8x8) without splitting.
+            device: Torch device; None picks "cuda" if available, else "cpu".
+                CUDA loads in bfloat16, CPU in float32.
+        """
         # Heavy import kept local so importing the package stays cheap.
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
@@ -87,7 +126,18 @@ class SmolVLMAttention:
         ).to(self.device).eval()
 
     def run(self, image: np.ndarray, prompt: str) -> None:
-        """One forward pass; stores attention, image cols and prompt rows."""
+        """Runs one forward pass and stores its attention.
+
+        Sets attn, input_ids, image_cols and prompt_rows. If this raises,
+        the previous run's results are cleared, not kept.
+
+        Args:
+            image: HWC uint8 RGB array, any height and width.
+            prompt: The user's text; it follows the image in one chat turn.
+
+        Raises:
+            ValueError: The image is not HWC uint8 RGB, or the prompt is blank.
+        """
         # Forget the previous run so a failure here can't leave a stale map.
         self.attn = None
 
@@ -134,7 +184,12 @@ class SmolVLMAttention:
             raise ValueError("prompt has no tokens")
 
     def tokens(self) -> list[str]:
-        """Prompt tokens as text pieces; "".join(tokens()) gives the prompt."""
+        """Returns the prompt tokens as text, one piece per prompt row.
+
+        Index i here is the token=i accepted by heatmap() and log_overlay().
+        Each token is decoded on its own, so a character split across tokens
+        (e.g. some emoji) shows up as replacement characters.
+        """
         self._require_run()
         tok = self.processor.tokenizer
         pieces = tok.convert_ids_to_tokens(self.input_ids[self.prompt_rows])
@@ -146,7 +201,18 @@ class SmolVLMAttention:
         token: int | None = None,
         rollout: bool = False,
     ) -> torch.Tensor:
-        """8x8 prompt->image heatmap; see prompt_image_heatmap for options."""
+        """Returns an 8x8 prompt->image heatmap from the last run().
+
+        Args:
+            layer: Layer to read; None averages all layers. Ignored with
+                rollout.
+            token: Prompt-token index, as in tokens(); None averages them all.
+            rollout: Chain all layers with attention rollout instead.
+
+        Returns:
+            A float32 (8, 8) tensor of raw attention shares; see
+            prompt_image_heatmap for how to read them.
+        """
         self._require_run()
         return prompt_image_heatmap(
             self.attn, self.prompt_rows, self.image_cols, layer, token, rollout
@@ -159,7 +225,18 @@ class SmolVLMAttention:
         clip_percentile: float = 95.0,
         **heatmap_kwargs,
     ) -> None:
-        """Log image / heatmap / overlay to rerun under `prefix`."""
+        """Logs the image, heatmap and overlay to rerun under `prefix`.
+
+        Needs an active rerun recording (rr.init) to show anything.
+
+        Args:
+            image: The HWC uint8 RGB image that was passed to run().
+            prefix: Rerun entity path the three streams are logged under.
+            clip_percentile: Heatmap values above this percentile are clipped
+                before scaling to [0, 1], so one hot cell can't wash out
+                the rest.
+            **heatmap_kwargs: layer, token and rollout, passed to heatmap().
+        """
         self._require_run()
         # The processor stretched to 512x512 (no pad), so stretch straight back.
         heat = patch_heatmap_to_image(

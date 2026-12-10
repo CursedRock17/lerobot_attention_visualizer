@@ -1,74 +1,85 @@
 # lerobot_attention_visualizer
 
-## ENEE439N final project
+lerobot_attention_visualizer shows where SmolVLM2-500M looks in an image while it reads your prompt. It runs the model once, captures the attention from each prompt word to the image, and overlays it on the image as a heatmap. Vision-language models like SmolVLM are the backbone of robot policies such as SmolVLA, so seeing what the model attends to is a direct way to check whether it grounds a prompt in the right part of the scene.
 
-The course project (prompt-to-image attention in SmolVLM2-500M, the SmolVLA
-backbone, evaluated on RefCOCO with validation, noise, and verbal-vs-attention
-interventions) lives on this branch. Install steps, a live phone-camera demo
-(`examples/live_demo.py`), a one-image command-line quick start
-(`examples/attend_image.py`), a one-command reproduction of every report table
-and figure (`scripts/reproduce.sh`), and expected runtimes are in
-**[docs/ENEE439N.md](docs/ENEE439N.md)**.
+![SmolVLM prompt-to-image attention](docs/resources/smolvlm_attention.png)
 
-```bash
-pip install -e ".[eval]"
-python examples/live_demo.py          # open the printed URL on your phone
-bash scripts/reproduce.sh             # rerun every experiment in the report
-```
+SmolVLM runs with eager attention and no image splitting, so every image becomes one 512x512 view of 64 tokens on an 8x8 grid. A heatmap is the decoder's raw attention from prompt tokens to those 64 image tokens, and you can pick the layer and the prompt word it comes from. Middle layers (8-23) localize best, while layer 0 and the last image token act as attention sinks that swamp a plain average.
 
-Policy interoperability in the palm of your hand. The intent of `lerobot_attention_visualizer` is to provide users with gradient heatmaps during inference of SmolVLM runs. These heatmaps directly correlate final attention between the text prompt and the image at hand to provide more ifnormation inside the black box of vision language models (VLMs) to better evaluate the extent of how well a policy is being deployed.
-
-Attention is overlayed onto the image during inference and can be done in real time deployment of VLMs to more factually debug these policy deployments.
-
-
-**SmolVLM prompt→image attention** on a static image (`examples/visualize_smolvlm_image.py`):
-
-```python
-viz = SmolVLMAttention()                       # SmolVLM2-500M, eager attention
-viz.run(image, "Where is the red square?")     # image: HWC uint8 RGB
-viz.log_overlay(image)                         # mean 8x8 heatmap -> rerun
-viz.log_overlay(image, prefix="attention/red", token=3)  # one prompt word
-```
-
-TODO: When finished, we need to add our demo rollout
-
-
-
-## Install
+## Installation
 
 ### Prerequisites
-- **Python ≥ 3.12** 
-- **lerobot v0.5.1+**. 
 
-We'll use `conda` to manage our dependencies in the project.
+- **Python ≥ 3.12**
+- **An NVIDIA GPU** is recommended; CPU works but is slower.
+- About 1 GB of disk for the model, downloaded from the Hugging Face Hub on first use (no login needed).
+
+### Full Install
+
+**From source with conda (recommended)**
 
 ```bash
+git clone https://github.com/CursedRock17/lerobot_attention_visualizer.git
+cd lerobot_attention_visualizer
 conda create -n lav python=3.12 -y
 conda activate lav
+pip install -e ".[eval]"        # add ,dev for pytest
 ```
 
-### From source
+**From source with uv**
 
 ```bash
-pip install -e ".[eval]"     # SmolVLM2-500M + the ENEE439N experiments
-pip install -e ".[eval,dev]" # + pytest
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install -e ".[eval]"
 ```
 
+## Getting Started
 
+The simplest example takes one photo and a phrase, then saves the overlay and prints where the model looked:
 
-## Layout
+```bash
+python examples/attend_image.py --image photo.jpg --phrase "white water bottle"
+```
+
+To use the API directly:
+
+```python
+import numpy as np
+import rerun as rr
+from PIL import Image
+
+from lerobot_attention_visualizer import SmolVLMAttention
+
+image = np.array(Image.open("photo.jpg").convert("RGB"))  # HWC uint8 RGB
+
+viz = SmolVLMAttention()                       # SmolVLM2-500M, eager attention
+viz.run(image, "Where is the water bottle?")   # one forward pass
+print(viz.tokens())                            # prompt tokens, by index
+heat = viz.heatmap(layer=14, token=-1)         # (8, 8) map for one layer, one word
+
+rr.init("smolvlm_attention", spawn=True)
+viz.log_overlay(image, layer=14)               # image / heatmap / overlay -> rerun
+```
+
+- **More Examples:** [examples/](examples/) has a live phone-camera demo, the rerun example above, and every experiment from the ENEE439N report; [docs/ENEE439N.md](docs/ENEE439N.md) explains how to run and reproduce them.
+- **Using in your Project:** the `SmolVLMAttention` docstrings in [policies/smolvlm.py](src/lerobot_attention_visualizer/policies/smolvlm.py) cover every option (layer, token, rollout) and what the values mean.
+
+## Repository Layout
 
 ```
 src/lerobot_attention_visualizer/
-├── visualizer/         # shared heatmap math + rerun streams
-├── eval/               # ENEE439N grounding / validation / verbal maps
-└── policies/           # SmolVLMAttention (prompt->image attention)
+├── policies/smolvlm.py   # SmolVLMAttention: run the model, read the heatmaps
+├── visualizer/overlay.py # 8x8 grid -> image-sized heatmap -> rerun streams
+└── eval/                 # ENEE439N maps (A, C, D, D*), metrics, perturbations
 
 examples/
-├── visualize_smolvlm_image.py  # one static image -> rerun heatmaps
-├── attend_image.py             # one-image command-line quick start
-├── live_demo.py                # live phone/browser demo
+├── attend_image.py               # one image + phrase -> overlay.png
+├── live_demo.py                  # phone/browser demo
+├── visualize_smolvlm_image.py    # one image -> rerun, per word and per layer
+└── eval_*.py, validate_*.py, ... # ENEE439N report experiments
 
-docs/                   # ENEE439N.md reproduction guide
-docs/resources/         # demo videos and screenshots
+scripts/reproduce.sh      # runs every report experiment in order
+tests/                    # fast unit tests; `-m slow` runs the real model
+docs/ENEE439N.md          # install details, demos, reproduction guide
+docs/resources/           # images used in this README
 ```
