@@ -1,6 +1,6 @@
 """Turn patch-grid attention into image-sized heatmaps and log them to rerun.
 
-Used by the SmolVLM prompt->image 8x8 map (policies/smolvlm_new.py,
+Used by the SmolVLM prompt->image 8x8 map (policies/smolvlm.py,
 eval/validation.py).
 """
 

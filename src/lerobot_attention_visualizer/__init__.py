@@ -1,6 +1,6 @@
 from importlib.metadata import PackageNotFoundError, version
 
-from .policies.smolvlm_new import SmolVLMAttention
+from .policies.smolvlm import SmolVLMAttention
 from .visualizer.overlay import (
     log_attention_overlay,
     patch_heatmap_to_image,

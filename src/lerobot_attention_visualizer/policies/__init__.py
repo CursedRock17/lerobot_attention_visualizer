@@ -1,3 +1,3 @@
-from .smolvlm_new import SmolVLMAttention
+from .smolvlm import SmolVLMAttention
 
 __all__ = ["SmolVLMAttention"]

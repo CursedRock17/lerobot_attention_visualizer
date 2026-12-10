@@ -1,4 +1,4 @@
-"""Tests for SmolVLM prompt→image attention (policies/smolvlm_new.py)."""
+"""Tests for SmolVLM prompt→image attention (policies/smolvlm.py)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-import lerobot_attention_visualizer.policies.smolvlm_new as mod
-from lerobot_attention_visualizer.policies.smolvlm_new import (
+import lerobot_attention_visualizer.policies.smolvlm as mod
+from lerobot_attention_visualizer.policies.smolvlm import (
     SmolVLMAttention,
     prompt_image_heatmap,
 )
